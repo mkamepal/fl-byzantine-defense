@@ -14,6 +14,7 @@ from fl_defense.data.partitioning import PartitionSettings
 from fl_defense.models.resnet56 import load_model
 from fl_defense.utils.training_logs import ClientTrainingLogger
 from fl_defense.utils.client_resources import release_client_resources
+from fl_defense.utils.tensorflow_devices import configure_client_devices
 from fl_defense.utils.worker_memory import record_client_memory
 from fl_defense.detection.parameters import model_schema, schema_json
 from fl_defense.attacks.config import AttackConfig
@@ -46,6 +47,7 @@ def client_info(partition_id, local_epochs=None, model=None, server_round=None):
 def train(msg: Message, context: Context):
     """Train the model on local data."""
 
+    configure_client_devices()
     # Reset local Tensorflow state
     keras.backend.clear_session()
     record_client_memory("after_initial_cleanup")
@@ -173,6 +175,7 @@ def train(msg: Message, context: Context):
 def evaluate(msg: Message, context: Context):
     """Evaluate the model on local data."""
 
+    configure_client_devices()
     # Reset local Tensorflow state
     keras.backend.clear_session()
     record_client_memory("after_initial_cleanup")

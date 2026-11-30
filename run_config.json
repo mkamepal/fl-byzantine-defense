@@ -1,8 +1,8 @@
 {
   "simulation": {
     "num-supernodes": 15,
-    "client-resources-num-cpus": 4,
-    "client-resources-num-gpus": 1.0
+    "client-resources-num-cpus": 1,
+    "client-resources-num-gpus": 0.5
   },
   "training": {
     "num-server-rounds": 3,
