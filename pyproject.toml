@@ -10,7 +10,8 @@ license = {file = "LICENSE"}
 dependencies = [
     "flwr[simulation]>=1.36.0",
     "flwr-datasets[vision]>=0.6.1",
-    "tensorflow==2.20.0",
+    "tensorflow[and-cuda]==2.20.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "tensorflow==2.20.0; sys_platform != 'linux' or platform_machine != 'x86_64'",
     "filelock>=3.12",
     "tensorboard>=2.20",
     "matplotlib>=3.7",

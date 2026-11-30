@@ -84,8 +84,8 @@ environment lockfile. The launcher uses Python's built-in `tomllib`, so it needs
 Python 3.11 or newer, with a version supported by the dependencies.
 
 On another machine, also check the CPU/GPU resources in `run_config.json`. The
-supplied configuration requests a GPU; installing Python dependencies alone does
-not install an NVIDIA driver or configure a CUDA-enabled TensorFlow environment.
+supplied configuration requests a GPU. On x86-64 Linux, the project installs
+TensorFlow's CUDA libraries through pip. GPU use also requires a working NVIDIA driver.
 
 ### Set up a new Ubuntu GPU machine
 
@@ -103,9 +103,10 @@ same command. A functioning driver is retained. It does not reboot automatically
 
 The remaining setup installs checksum-verified Miniforge (providing Conda) at
 `~/miniforge3`, creates the `fl-byzantine-defense` environment with Python 3.11,
-and installs this project plus `tensorflow[and-cuda]==2.20.0`. This installs the
-CUDA/cuDNN libraries TensorFlow needs inside the environment; a separate
-system-wide CUDA development toolkit is not required for this project. It checks
+and installs the project dependencies, including `tensorflow[and-cuda]==2.20.0`
+on x86-64 Linux. The CUDA extra is also declared in `pyproject.toml`, which
+Flower uses to install dependencies in its separate runtime environment. The
+CUDA/cuDNN wheels supply the libraries TensorFlow needs. The script checks
 package consistency, application imports, and actual GPU matrix/convolution operations,
 then downloads/reuses CIFAR-10 through the existing cache loader. Network access
 and several GB of free disk space are needed. Installation failures stop setup.

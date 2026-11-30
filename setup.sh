@@ -124,7 +124,8 @@ install_project() {
     log "Installing project dependencies and TensorFlow CUDA/cuDNN libraries"
     cd "$PROJECT_DIR"
     "$PYTHON" -m pip install --upgrade pip
-    "$PYTHON" -m pip install -r requirements.txt 'tensorflow[and-cuda]==2.20.0'
+    # Use the same TensorFlow CUDA dependency declared for Flower's isolated workers.
+    "$PYTHON" -m pip install -r requirements.txt
     "$PYTHON" -m pip check
 }
 
