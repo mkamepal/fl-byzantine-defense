@@ -166,11 +166,21 @@ Separately managed services and processes that create their own sessions are
 outside this process group. SIGKILL of the launcher cannot trigger cleanup.
 
 Client and round counts come from the chosen configuration and optional CLI overrides.
-The supplied resource settings reserve 4 CPUs and 1 GPU per active client, with 2
-local epochs. On a single-GPU machine, clients execute one at a time.
+For example, reserving 4 CPUs and 0.5 GPU per active client on a single-GPU machine
+with at least 8 available Ray CPU resources allows two client workers. Check the
+effective simulation settings for each run. GPU fractions control scheduling, not VRAM limits;
+both workers must fit in GPU memory. Set `client-resources-num-gpus` to `1.0` for
+one worker per GPU. Resource changes apply to a new run started with `python run.py`;
+editing the JSON does not resize an already running worker pool.
 The CPU count is Ray's scheduling reservation; TensorFlow manages its own thread
 pools. Increasing this allocation does not by itself resolve worker memory growth.
-TensorFlow GPU memory growth is enabled for clients; the server uses CPU.
+Each client handler enables TensorFlow GPU memory growth before creating a model.
+The server hides GPUs before initializing TensorFlow, keeping its CPU execution
+from reserving VRAM. These settings are applied inside the app processes: an
+already running Flower service may not inherit the launcher's environment.
+Startup logs marked `[tensorflow-devices]` report the applied device policy.
+Fresh runtime/worker processes are required if TensorFlow was already initialized
+with an incompatible policy. Memory growth does not cap each worker's VRAM usage.
 A usable NVIDIA GPU and CUDA-enabled TensorFlow environment are required.
 Reused simulation workers disable automatic XLA/JIT compilation for each client
 model and clear Keras state after every training/evaluation request, including

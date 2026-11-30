@@ -13,6 +13,7 @@ from fl_defense.models.resnet56 import load_model
 from fl_defense.data.partition_summary import prepare_partition_summary
 from fl_defense.utils.tensorboard import ExperimentLogger, log_dataset
 from fl_defense.utils.weight_archive import WeightArchive
+from fl_defense.utils.tensorflow_devices import configure_server_devices
 from fl_defense.detection.clustering import ClusteringConfig, ClusteringDefense
 from fl_defense.detection.parameters import model_schema, schema_json
 from fl_defense.detection.combined import CombinedDefense
@@ -42,6 +43,7 @@ def wait_for_clients(grid, expected, timeout=60):
 @app.main()
 def main(grid: Grid, context: Context) -> None:
     """Main entry point for the ServerApp."""
+    configure_server_devices()
     validate_experiment_config(context.run_config)
     # Load config
     num_rounds = context.run_config["num-server-rounds"]
