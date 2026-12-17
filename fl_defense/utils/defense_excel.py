@@ -16,6 +16,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from fl_defense.detection.defense_config import DIRECTION_REFERENCES, ROUND_START_GLOBAL
 from fl_defense.detection.parameters import client_number
 
 
@@ -25,12 +26,14 @@ COLUMNS = {
     "Scores": [("Clustering Score", "clustering.score"), ("Direction Score", "direction.score"),
                ("Magnitude Score", "magnitude.score"), ("Validation Score", "validation.score"),
                ("Trust Score", "trust_score"), ("Selected", "selected")],
-    "Direction": [("Head Client ID", "head_client"), ("Angle to Head (degrees)", "direction.angle"),
+    "Direction": [("Head Client ID", "head_client"), ("Direction Vector Baseline", "direction_reference"),
+                  ("Cosine Similarity to Head Direction Vector", "direction.cosine_similarity"),
+                  ("Angle Between Client and Head Direction Vectors (degrees)", "direction.angle"),
                   ("Direction Threshold (degrees)", "direction.threshold_degrees"),
-                  ("Client Residual Norm", "direction.residual_norm"),
-                  ("Head Residual Norm", "direction.head_residual_norm"),
-                  ("Client Zero Residual", "direction.zero_residual"),
-                  ("Head Zero Residual", "direction.head_zero_residual"), ("Direction Score", "direction.score")],
+                  ("Client Direction Vector L2 Norm", "direction.vector_norm"),
+                  ("Head Direction Vector L2 Norm", "direction.head_vector_norm"),
+                  ("Client Zero Direction Vector", "direction.zero_vector"),
+                  ("Head Zero Direction Vector", "direction.head_zero_vector"), ("Direction Score", "direction.score")],
     "Magnitude": [("Update L2 Norm", "magnitude.norm"), ("Head Update L2 Norm", "magnitude.head_norm"),
                   ("Relative Tolerance", "magnitude.threshold"), ("Lower Bound", "magnitude.lower_bound"),
                   ("Upper Bound", "magnitude.upper_bound"), ("Magnitude Score", "magnitude.score")],
@@ -64,17 +67,22 @@ def _validate_row(sheet, row):
     for (header, _), value in zip(COLUMNS[sheet], row[2:], strict=True):
         if header == "Head Client ID":
             client_number(value)
+        elif header == "Direction Vector Baseline":
+            if value not in DIRECTION_REFERENCES:
+                raise ValueError(f"Unsupported direction reference {value!r}")
         elif header == "PCA Coordinates (JSON)":
             coords = json.loads(value)
             if not isinstance(coords, list) or not coords or any(
                     type(v) not in (int, float) or not math.isfinite(v) for v in coords):
                 raise ValueError("Invalid PCA coordinates")
-        elif header in ("Selected", "Client Zero Residual", "Head Zero Residual"):
+        elif header in ("Selected", "Client Zero Direction Vector", "Head Zero Direction Vector"):
             if type(value) is not bool:
                 raise ValueError(f"{header} must be Boolean")
         else:
             if type(value) not in (int, float) or not math.isfinite(value):
                 raise ValueError(f"Missing or non-finite {header}")
+            if header == "Cosine Similarity to Head Direction Vector" and not -1 <= value <= 1:
+                raise ValueError(f"Invalid {header}")
             if header.endswith("Score") and header != "Trust Score":
                 if type(value) is not int or value not in (0, 1):
                     raise ValueError(f"{header} must be binary")
@@ -91,28 +99,37 @@ def _validate_row(sheet, row):
                 raise ValueError(f"Invalid {header}")
 
 
-def _validate_alignment(tables):
+def _validate_alignment(tables, direction_reference=None):
     keys = set(tables["Scores"])
     if any(set(table) != keys for table in tables.values()):
         raise ValueError("Workbook round/client measurements are misaligned")
     for sheet, table in tables.items():
         for row in table.values():
             _validate_row(sheet, row)
+    direction_columns = headers("Direction")
+    head_column = direction_columns.index("Head Client ID")
+    reference_column = direction_columns.index("Direction Vector Baseline")
+    shared_direction_columns = tuple(direction_columns.index(name) for name in (
+        "Direction Vector Baseline", "Direction Threshold (degrees)",
+        "Head Direction Vector L2 Norm", "Head Zero Direction Vector"))
     for key, scores in tables["Scores"].items():
         for i, sheet in enumerate(("Clustering", "Direction", "Magnitude", "Validation"), start=2):
             if scores[i] != tables[sheet][key][-1]:
                 raise ValueError("Workbook component scores are misaligned")
-        head = tables["Direction"][key][2]
+        direction = tables["Direction"][key]
+        if direction_reference is not None and direction[reference_column] != direction_reference:
+            raise ValueError("Completed-round direction reference differs from effective configuration")
+        head = direction[head_column]
         if (key[0], head) not in keys:
             raise ValueError("Trusted head missing from completed round")
     for rnd in {key[0] for key in keys}:
         round_keys = [key for key in keys if key[0] == rnd]
-        heads = {tables["Direction"][key][2] for key in round_keys}
+        heads = {tables["Direction"][key][head_column] for key in round_keys}
         dimensions = {len(json.loads(tables["Clustering"][key][4])) for key in round_keys}
         counts = {tables["Validation"][key][4] for key in round_keys}
         if len(heads) != 1 or len(dimensions) != 1 or len(counts) != 1:
             raise ValueError("Round head, PCA dimensions or trusted validation counts are misaligned")
-        for sheet, columns in (("Direction", (4, 6, 8)), ("Magnitude", (3, 4, 5, 6)),
+        for sheet, columns in (("Direction", shared_direction_columns), ("Magnitude", (3, 4, 5, 6)),
                                ("Validation", (5, 6, 7)), ("Clustering", (6,))):
             if any(len({tables[sheet][key][column] for key in round_keys}) != 1 for column in columns):
                 raise ValueError(f"Round reference measurements are misaligned in {sheet}")
@@ -124,7 +141,7 @@ def round_tables(result):
         raise ValueError("Completed round is empty or missing its trusted head")
     tables = {sheet: {} for sheet in COLUMNS}
     for cid in sorted(clients, key=client_number):
-        record = {**clients[cid], "head_client": head}
+        record = {**clients[cid], "head_client": head, "direction_reference": result["direction_reference"]}
         for sheet, columns in COLUMNS.items():
             values = []
             for _, path in columns:
@@ -143,8 +160,12 @@ class DefenseExcel:
         if not self.run_dir.is_dir():
             raise ValueError("Excel output must belong to an existing current run directory")
         self.path = self.run_dir / "defense_scores.xlsx"
-        self.metadata = {**metadata, "Workbook semantics": "Snapshot only; editing configuration does not recalculate defenses",
-                         "Round-numbering convention": "1-based completed federated rounds; initial round 0 excluded"}
+        self.metadata = {
+            **metadata,
+            "direction_reference": metadata.get("direction_reference", ROUND_START_GLOBAL),
+            "Workbook semantics": "Snapshot only; editing configuration does not recalculate defenses",
+            "Round-numbering convention": "1-based completed federated rounds; initial round 0 excluded",
+        }
         # Flower IDs can span uint64; numeric Excel cells round away digits.
         # Normalize before both writing and checking the existing configuration.
         if self.metadata.get("Run ID") is not None:
@@ -174,7 +195,7 @@ class DefenseExcel:
                     if key in tables[sheet]:
                         raise ValueError("Duplicate existing round/client rows")
                     tables[sheet][key] = row
-            _validate_alignment(tables)
+            _validate_alignment(tables, self.metadata["direction_reference"])
         finally:
             book.close()
         return tables
@@ -199,10 +220,17 @@ class DefenseExcel:
                     cell.number_format = "0.0000%"
                 elif type(cell.value) in (int, float) and ("Norm" in header or header in ("Lower Bound", "Upper Bound")):
                     cell.number_format = "0.0000000000E+00"
+                elif header == "Cosine Similarity to Head Direction Vector":
+                    cell.number_format = "0.0000000000"
                 elif type(cell.value) is float and 0 < abs(cell.value) < 1e-6:
                     cell.number_format = "0.0000000000E+00"
                 elif type(cell.value) is float:
                     cell.number_format = "0.0000000000"
+        if sheet.title == "Direction":
+            sheet.row_dimensions[1].height = 52
+            sheet.column_dimensions["D"].width = 34
+            sheet.column_dimensions["E"].width = 34
+            sheet.column_dimensions["F"].width = 36
         if sheet.title == "Clustering":
             sheet.column_dimensions["E"].width = 52
             for row in sheet.iter_rows(min_row=2):
@@ -238,7 +266,7 @@ class DefenseExcel:
                         if key in tables[sheet] and not _same_row(tables[sheet][key], row):
                             raise ValueError(f"Conflicting completed history: {key}")
                         tables[sheet][key] = row
-                _validate_alignment(tables)
+                _validate_alignment(tables, self.metadata["direction_reference"])
                 book = Workbook()
                 book.remove(book.active)
                 try:

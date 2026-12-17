@@ -11,6 +11,7 @@ dependencies = [
     "flwr[simulation]>=1.36.0",
     "flwr-datasets[vision]>=0.6.1",
     "tensorflow[and-cuda]==2.20.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cudnn-cu12==9.28.1.4; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "tensorflow==2.20.0; sys_platform != 'linux' or platform_machine != 'x86_64'",
     "filelock>=3.12",
     "tensorboard>=2.20",
@@ -79,7 +80,7 @@ clustering-enabled = false
 trust-enabled = true
 direction-threshold-degrees = 90.0
 direction-epsilon = 1e-12
-direction-reference = "unweighted_all_client_mean"
+direction-reference = "round_start_global_model"
 magnitude-threshold = 0.25
 magnitude-boundary-rtol = 1e-5
 magnitude-boundary-atol = 1e-8

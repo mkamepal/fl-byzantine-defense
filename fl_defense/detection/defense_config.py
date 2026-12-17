@@ -4,6 +4,11 @@ from dataclasses import asdict, dataclass, fields
 import math
 
 
+ROUND_START_GLOBAL = "round_start_global_model"
+ALL_CLIENT_MEAN = "unweighted_all_client_mean"
+DIRECTION_REFERENCES = (ROUND_START_GLOBAL, ALL_CLIENT_MEAN)
+
+
 def finite_range(name, value, lower, upper):
     if type(value) not in (int, float) or not math.isfinite(value) or not lower <= value <= upper:
         raise ValueError(f"{name} must be finite and in [{lower}, {upper}]")
@@ -13,7 +18,7 @@ def finite_range(name, value, lower, upper):
 class DefenseConfig:
     direction_threshold_degrees: float = 90.0
     direction_epsilon: float = 1e-12
-    direction_reference: str = "unweighted_all_client_mean"
+    direction_reference: str = ROUND_START_GLOBAL
     magnitude_threshold: float = 0.25
     magnitude_boundary_rtol: float = 1e-5
     magnitude_boundary_atol: float = 1e-8
@@ -34,8 +39,9 @@ class DefenseConfig:
             finite_range(name, getattr(self, name), 0, 1)
         for name in ("magnitude_boundary_rtol", "magnitude_boundary_atol"):
             finite_range(name, getattr(self, name), 0, math.inf)
-        if self.direction_reference != "unweighted_all_client_mean":
-            raise ValueError("Direction requires the unweighted_all_client_mean reference")
+        if self.direction_reference not in DIRECTION_REFERENCES:
+            raise ValueError(f"Unsupported direction reference {self.direction_reference!r}; "
+                             f"expected one of {DIRECTION_REFERENCES}")
         if self.magnitude_reference != "round_start_global_model":
             raise ValueError("Magnitude requires the round_start_global_model reference")
         validate_trust_weights(self.weights)

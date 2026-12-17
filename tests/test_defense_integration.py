@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+import tensorflow as tf
 from flwr.app import ArrayRecord, ConfigRecord, Message, MetricRecord, RecordDict
 from flwr.common.config import parse_config_args
 from openpyxl import load_workbook
@@ -32,6 +33,7 @@ from fl_defense.utils.defense_excel import COLUMNS, round_tables
 from fl_defense.utils.tensorboard import ExperimentLogger
 from test_clustering_integration import SyntheticGrid
 from test_defense import tiny_model
+from test_tensorboard import events, value as event_value
 
 
 class ModelGrid(SyntheticGrid):
@@ -143,6 +145,22 @@ class CombinedIntegrationTests(unittest.TestCase):
             def strategy(*args, **kwargs):
                 result = LoggedFedAvg(*args, **kwargs)
                 strategies.append(result)
+                configure_train = result.configure_train
+
+                def check_live_workbook(server_round, arrays, config, grid):
+                    if server_round == 2:
+                        book = load_workbook(result.defense_excel.path, read_only=True)
+                        try:
+                            header, *rows = book["Direction"].values
+                            self.assertEqual(header[3], "Direction Vector Baseline")
+                            self.assertEqual(len(rows), 3)
+                            self.assertEqual({row[0] for row in rows}, {1})
+                            self.assertEqual({row[3] for row in rows}, {"round_start_global_model"})
+                        finally:
+                            book.close()
+                    return configure_train(server_round, arrays, config, grid)
+
+                result.configure_train = check_live_workbook
                 return result
 
             def launch(command, **kwargs):
@@ -171,6 +189,13 @@ class CombinedIntegrationTests(unittest.TestCase):
             self.assertTrue(path.is_file())
             self.assertEqual(path.parent.parent, project / "results" / "tensorboard")
             self.assertEqual(set(strategy.completed_defense_rounds), {1, 2})
+            reader = events(path.parent)
+            config = json.loads((path.parent / "defense_config.json").read_text())
+            self.assertEqual(config["direction_reference"], "round_start_global_model")
+            references = reader.Tensors("detection/direction/reference")
+            self.assertEqual([event.step for event in references], [1, 2])
+            self.assertEqual(event_value(reader, "detection/direction/reference").item(),
+                             b"round_start_global_model")
             for name in ("clustering", "direction", "magnitude", "validation"):
                 directory = path.parent / "confusion_matrix"
                 report = json.loads((directory / f"{name}.json").read_text())
@@ -199,6 +224,17 @@ class CombinedIntegrationTests(unittest.TestCase):
             for rnd in (1, 2):
                 records = strategy.completed_defense_rounds[rnd]["clients"]
                 for cid, record in records.items():
+                    self.assertEqual(record["direction"]["score"], int(cid != "client_2"))
+                    for key, measurement in record["direction"].items():
+                        tag = f"detection/direction/{cid}/{key}"
+                        summaries = {e.step: tf.make_ndarray(e.tensor_proto).item() for e in reader.Tensors(tag)}
+                        self.assertEqual(set(summaries), {1, 2})
+                        self.assertEqual(summaries[rnd], np.float32(measurement))
+                    delta = np.concatenate([
+                        (grid.expected[rnd][cid][i].astype(np.float64) - grid.before[rnd][i]).ravel()
+                        for i, parameter in enumerate(grid.schema) if parameter.trainable
+                    ])
+                    self.assertAlmostEqual(record["direction"]["vector_norm"], np.linalg.norm(delta))
                     self.assertEqual(record["trust_score"], sum(record[n]["score"] for n in
                                      ("clustering", "direction", "magnitude", "validation")) * .25)
                     self.assertEqual(record["selected"], record["trust_score"] >= .5)

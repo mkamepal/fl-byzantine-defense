@@ -2,10 +2,11 @@
   "simulation": {
     "num-supernodes": 15,
     "client-resources-num-cpus": 1,
-    "client-resources-num-gpus": 0.5
+    "client-resources-num-gpus": 0.25
   },
   "training": {
-    "num-server-rounds": 3,
+    "dataset-dir": "/home/ren-admin/Desktop/fl-byzantine-defense/datasets",
+    "num-server-rounds": 1,
     "local-epochs": 2,
     "batch-size": 32,
     "learning-rate": 0.001,
@@ -24,8 +25,11 @@
     "attacks-backdoor-poison-prob": 0.4,
     "clustering-enabled": true,
     "clustering-noise-distance-threshold": 0.5,
+    "direction-reference": "round_start_global_model",
+    "direction-threshold-degrees": 90.0,
+    "direction-epsilon": 1e-12,
     "trust-threshold": 0.51,
-    "partition-method": "dirichlet", 
+    "partition-method": "iid",
     "partition-seed": 42,
     "dirichlet-alpha": 0.5,
     "dirichlet-min-partition-size": 10,

@@ -36,7 +36,7 @@ PCA dimension is silently changed. The shared head is `clustering-head-client`
 | `trust-enabled` | `true` | Combined selection when clustering is enabled |
 | `direction-threshold-degrees` | `90.0` | Strict upper angle threshold, in `[0,180]` |
 | `direction-epsilon` | `1e-12` | Positive denominator epsilon |
-| `direction-reference` | `unweighted_all_client_mean` | Required reference; other values rejected |
+| `direction-reference` | `round_start_global_model` | Use round-start global updates. Set `unweighted_all_client_mean` for legacy residuals |
 | `magnitude-threshold` | `0.25` | Relative interval tolerance in `[0,1]` |
 | `magnitude-boundary-rtol` | `1e-5` | Nonnegative `isclose` relative tolerance |
 | `magnitude-boundary-atol` | `1e-8` | Nonnegative `isclose` absolute tolerance |
@@ -69,8 +69,8 @@ For the `N` successful participating clients, **before any filtering**:
 
 ```text
 W_mean = (1/N) sum_i W_i
-r_i = F(W_i - W_mean)           # direction only
-delta_i = F(W_i - W_t)          # magnitude and clustering
+r_i = F(W_i - W_mean)           # legacy direction
+delta_i = F(W_i - W_t)          # default direction, magnitude, clustering
 ```
 
 The implementation computes the trainable portion of the mean after flattening,
@@ -88,20 +88,34 @@ HDBSCAN. Its binary head-relative score is unchanged; membership strength is
 
 ## Direction
 
-For each non-head client, using residuals formed **before** any angle calculation:
+Use `v_i = delta_i` with the default reference and `v_i = r_i` in legacy mode.
+Compare each vector to the trusted head with the same reference.
 
 ```text
-cosine_i = clip(dot(r_i, r_head) / (norm(r_i)*norm(r_head) + epsilon), -1, 1)
+cosine_i = clip(dot(v_i, v_head) / (norm(v_i)*norm(v_head) + epsilon), -1, 1)
 angle_i = degrees(arccos(cosine_i))
 angle_head = 0.0
 D_i = int(angle_i < direction_threshold_degrees)
 ```
 
 The default threshold is strict: exactly 90 degrees fails. Only head-to-client
-angles are computed. A comparison involving an exact zero residual gives 90 degrees
+angles are computed. A comparison involving an exact zero vector gives 90 degrees
 under the epsilon formula; the head angle is explicitly zero even for a zero head.
-Zero residuals are flagged. A zero vector has undefined geometric direction, so
-90 degrees here is a numerical convention rather than a measured direction.
+Zero vectors are flagged. A zero vector has undefined geometric direction, and the
+90-degree result is a computational convention. At the default threshold, a zero
+head gives every non-head client direction score 0. Very small nonzero norms can
+make the norm product comparable to epsilon, pulling the cosine toward zero and
+the angle toward 90 degrees. There is no separate near-zero policy.
+
+### Zero-malicious IID comparison
+
+Run `python run.py --config experiments/iid/direction_zero_malicious.json`
+for 15 clients and 30 rounds with zero malicious clients. For the legacy
+comparison, copy the configuration and set `training.direction-reference` to
+`unweighted_all_client_mean`. Keep the remaining settings identical and use each
+run's own output directory. Compare per-client direction decisions separately
+from combined trust, because different selections can change subsequent global
+models.
 
 ## Magnitude
 
@@ -229,7 +243,14 @@ configuration cells does not recalculate any defense.
 
 Compact structured results keyed by stable client ID are also written to
 `defense/round_NNN.json` after round completion. `defense_config.json` records
-effective settings. Existing clustering artifacts, rejected-client archives, and
+effective settings. Round JSON and the Direction sheet record the effective
+direction reference, clipped cosine similarity, angle, threshold, vector norms,
+zero-vector flags, and score. The workbook labels the model reference as
+**Direction Vector Baseline**. The angle and cosine compare the client and head
+direction vectors, which both use that baseline. TensorBoard records the same measurements under
+`detection/direction/`. Historical residual norms refer to the legacy mean-centered
+vectors. Existing workbooks retain their original headers and values.
+Existing clustering artifacts, rejected-client archives, and
 global snapshots remain available under their usual paths.
 
 Each save validates alignment and merges existing workbook history by round and
@@ -257,8 +278,10 @@ computed results and original-model weighted aggregation, plus partial identitie
 and evaluation failure timing. This is not a real Ray training experiment and
 does not establish attack-detection effectiveness.
 
-The defense depends on a trusted and representative head. Malicious clients can
-influence the all-client mean used by direction. Magnitudes are sensitive to local
+The defense depends on a trusted and representative head. In legacy mode, all successful submissions influence the mean. Since the residuals
+sum to zero, a nonzero head residual forces at least one non-head dot product
+with the head to be negative. The global-relative angle for a fixed client and
+head is independent of other submissions in the same round. Magnitudes are sensitive to local
 data, optimizer behavior, and training duration. Clean validation accuracy alone
 can miss backdoors and can penalize benign non-IID clients; a small/unrepresentative
 holdout limits its usefulness. Reusing a local holdout for selection does not make

@@ -28,6 +28,7 @@ def example_round(rnd=1):
     trust = combine_scores({name: {cid: v["score"] for cid, v in values.items()}
                             for name, values in components.items()}, DefenseConfig().weights)
     return {"round": rnd, "head_client": "client_0", "validation_source": "synthetic holdout",
+            "direction_reference": DefenseConfig().direction_reference,
             "clients": {cid: {**trust[cid], **{name: values[cid] for name, values in components.items()}}
                         for cid in reversed(direction)}}
 
@@ -86,6 +87,11 @@ class DefenseExcelTests(unittest.TestCase):
                                 self.assertAlmostEqual(actual, value, places=12)
                             else:
                                 self.assertEqual(actual, value)
+            direction = book["Direction"]
+            self.assertEqual(direction["D1"].value, "Direction Vector Baseline")
+            self.assertEqual(direction["D2"].value, "round_start_global_model")
+            self.assertEqual(direction["E1"].value, "Cosine Similarity to Head Direction Vector")
+            self.assertEqual(direction["F1"].value, "Angle Between Client and Head Direction Vectors (degrees)")
             self.assertEqual(book["Scores"]["A2"].data_type, "n")
             self.assertEqual(book["Scores"]["G2"].data_type, "n")
             self.assertEqual(book["Scores"]["H2"].data_type, "b")
@@ -136,6 +142,33 @@ class DefenseExcelTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Conflicting"):
                 writer.save({1: conflict})
             self.assertEqual(writer.path.read_bytes(), before)
+
+    def test_direction_validation_and_old_headers_preserve_snapshots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            writer = DefenseExcel(folder, DefenseConfig().effective())
+            writer.save({1: example_round()})
+            before = writer.path.read_bytes()
+            for cosine in (float("nan"), float("inf"), 1.01, -1.01):
+                record = example_round(2)
+                record["clients"]["client_2"]["direction"]["cosine_similarity"] = cosine
+                with self.assertRaisesRegex(RuntimeError, "Cosine Similarity"):
+                    writer.save({2: record})
+                self.assertEqual(writer.path.read_bytes(), before)
+            for mode, error in (("unknown", "Unsupported direction reference"),
+                                ("unweighted_all_client_mean", "differs from effective configuration")):
+                record = example_round(2)
+                record["direction_reference"] = mode
+                with self.assertRaisesRegex(RuntimeError, error):
+                    writer.save({2: record})
+                self.assertEqual(writer.path.read_bytes(), before)
+            book = load_workbook(writer.path)
+            book["Direction"]["D1"] = "Client Residual Norm"
+            book.save(writer.path)
+            book.close()
+            historical = writer.path.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "headers differ"):
+                writer.save({2: example_round(2)})
+            self.assertEqual(writer.path.read_bytes(), historical)
 
     def test_existing_history_alignment_and_metadata_are_checked(self):
         with tempfile.TemporaryDirectory() as folder:

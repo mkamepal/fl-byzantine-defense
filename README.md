@@ -143,6 +143,29 @@ and [NVIDIA WSL setup](https://docs.nvidia.com/cuda/wsl-user-guide/index.html).
 
 ## Run the project
 
+### Run the malicious-client sweep
+
+From the activated project environment, run:
+
+```bash
+python run_malicious_sweep.py --dry-run
+python run_malicious_sweep.py
+```
+
+The sweep runs five independent 10-round experiments with 0, 3, 5, 7, and 9
+malicious clients. It uses the population, defense, and attack mix from
+`run_config.json`. The zero-malicious run keeps the defense and ASR evaluation
+enabled. The sweep uses the checkout's `datasets/` directory and inherits the
+GPU reservations in the base configuration. Pass `--cpu` for CPU-only execution.
+To run one case at a time, use `python run_malicious_sweep.py --malicious 0` and
+replace `0` with `3`, `5`, `7`, or `9` for subsequent runs.
+
+Each sweep saves its per-case configuration and console log under
+`results/malicious-sweep-*/`. Compare round metrics in each run's `metrics.json`
+and inspect per-round decisions under the corresponding `results/tensorboard/`
+run directory. The sweep stops if the launcher fails or the server metrics
+are missing any of the 10 training rounds.
+
 ### Run using one configuration file
 
 Edit `run_config.json` to set the number of simulated clients (`num-supernodes`),
@@ -525,9 +548,9 @@ not a confirmed malicious-client label.
 
 Keep `fraction-train=1.0` to request the trusted client every round. A missing head,
 invalid input, insufficient clients, or identical normalized updates aborts the
-experiment; there is no accept-all fallback. Direction uses residuals from the
-unweighted mean of all trained client models. Magnitude and clustering use updates
-relative to the immutable round-start global model. Trusted validation evaluates
+experiment; there is no accept-all fallback. Direction, magnitude, and clustering use updates
+relative to the immutable round-start global model. Set `training.direction-reference`
+to `unweighted_all_client_mean` to reproduce legacy direction scoring. Trusted validation evaluates
 each full client model on the same clean `client_0` holdout.
 
 After each completed round's aggregation and evaluation, the server automatically

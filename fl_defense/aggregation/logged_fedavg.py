@@ -32,6 +32,7 @@ class LoggedFedAvg(FedAvg):
                 raise ValueError("Combined trust requires an operational clustering defense")
             from fl_defense.utils.defense_excel import DefenseExcel
             from fl_defense.attacks.config import AttackConfig
+            logging.getLogger("flwr").info("Direction reference: %s", combined_defense.config.direction_reference)
             self.defense_excel = DefenseExcel(logger.run_dir, {
                 "Run ID": logger.config["flower_run_id"],
                 "Experiment ID": logger.experiment_id,
@@ -69,6 +70,12 @@ class LoggedFedAvg(FedAvg):
                 directory.mkdir(exist_ok=True)
                 save_json(directory / f"round_{server_round:03d}.json", record)
                 self.defense_excel.save(self.completed_defense_rounds)
+                self.logger.text("detection/direction/reference", record["direction_reference"], server_round)
+                for cid, client in record["clients"].items():
+                    self.logger.client_event(cid, "detection/direction", server_round, {
+                        key: int(value) if isinstance(value, bool) else value
+                        for key, value in client["direction"].items()
+                    })
                 self._pending_defense = None
             return metrics
 

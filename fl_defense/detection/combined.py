@@ -1,6 +1,6 @@
 """Four-component round analysis; original model replies remain aggregation inputs."""
 
-from .defense_config import DefenseConfig
+from .defense_config import ALL_CLIENT_MEAN, DefenseConfig
 from .direction import measure_direction
 from .magnitude import measure_magnitude
 from .trust_score import combine_scores
@@ -20,7 +20,8 @@ class CombinedDefense:
         head = clustering.effective_config["head_client"]
         cfg = self.config
         residuals, updates = model_vectors(clients, reference, schema)
-        direction = measure_direction(residuals, head, cfg.direction_threshold_degrees, cfg.direction_epsilon)
+        direction_vectors = residuals if cfg.direction_reference == ALL_CLIENT_MEAN else updates
+        direction = measure_direction(direction_vectors, head, cfg.direction_threshold_degrees, cfg.direction_epsilon)
         magnitude = measure_magnitude(updates, head, cfg.magnitude_threshold,
                                       cfg.magnitude_boundary_rtol, cfg.magnitude_boundary_atol)
         validation = score_validation(self.evaluator.evaluate(clients, head), head,
@@ -39,6 +40,7 @@ class CombinedDefense:
         if not any(v["selected"] for v in trust.values()):
             raise ValueError("Combined trust selected no clients; aggregation aborted")
         return {"round": clustering.round_id, "head_client": head,
+                "direction_reference": cfg.direction_reference,
                 "validation_source": self.evaluator.source,
                 "clients": {cid: {**trust[cid], **{name: values[cid] for name, values in components.items()}}
                             for cid in ids}}

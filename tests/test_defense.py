@@ -3,15 +3,17 @@
 from copy import deepcopy
 from dataclasses import replace
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 
-from fl_defense.detection.clustering import ClusteringDefense
-from fl_defense.detection.defense_config import DefenseConfig
+from fl_defense.detection.clustering import ClusteringConfig, ClusteringDefense
+from fl_defense.detection.combined import CombinedDefense
+from fl_defense.detection.defense_config import ALL_CLIENT_MEAN, ROUND_START_GLOBAL, DefenseConfig
 from fl_defense.detection.direction import measure_direction
 from fl_defense.detection.magnitude import measure_magnitude
-from fl_defense.detection.parameters import model_schema, schema_json
+from fl_defense.detection.parameters import Parameter, model_schema, schema_json
 from fl_defense.detection.trust_score import combine_scores
 from fl_defense.detection.validation import TrustedEvaluator, score_validation
 from fl_defense.detection.vectors import model_vectors
@@ -44,7 +46,7 @@ class DefenseMeasurementTests(unittest.TestCase):
 
     def test_immutable_baseline_unweighted_mean_and_partial_ids(self):
         before = baseline()
-        defense = ClusteringDefense(SCHEMA)
+        defense = ClusteringDefense(SCHEMA, ClusteringConfig(min_cluster_size=2))
         defense.begin_round(1, before)
         before[0][:] = 1000
         clients = {}
@@ -63,7 +65,7 @@ class DefenseMeasurementTests(unittest.TestCase):
         np.testing.assert_array_equal(sum(residuals.values()), np.zeros(5))
         self.assertFalse(defense.reference[0].flags.writeable)
         self.assertNotEqual(measure_magnitude(updates)["client_0"]["norm"],
-                            measure_direction(residuals)["client_0"]["residual_norm"])
+                            measure_direction(residuals)["client_0"]["vector_norm"])
         # Shapes, names/order, counts and dtypes cannot silently truncate.
         for kind in ("name", "shape", "count", "dtype", "finite"):
             broken = deepcopy(clients)
@@ -82,6 +84,61 @@ class DefenseMeasurementTests(unittest.TestCase):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 model_vectors(broken, defense.reference, SCHEMA)
 
+    def test_direction_round_start_and_legacy_references(self):
+        schema = (Parameter("dense/kernel", (2,), True),)
+        reference = [np.array([1, 1], dtype=np.float32)]
+
+        def analyze(models, mode):
+            ids = [f"client_{i}" for i in range(len(models))]
+            clients = {cid: ([np.array([value, value], dtype=np.float32)], schema_json(schema))
+                       for cid, value in zip(ids, models, strict=True)}
+            clustering = SimpleNamespace(
+                client_ids=ids, round_id=1, labels=[0] * len(ids),
+                membership_strengths=[1.] * len(ids), pca_coordinates=[[0., 0.]] * len(ids),
+                head_distances=[0.] * len(ids), clustering_scores=[1] * len(ids),
+                effective_config={"head_client": "client_0", "noise_distance_threshold": 1.5},
+            )
+            evaluator = SimpleNamespace(source="synthetic", evaluate=lambda clients, head: {
+                cid: {"accuracy": .9, "loss": .3, "example_count": 5} for cid in clients})
+            cfg = DefenseConfig.from_config({"direction-reference": mode, "trust-threshold": .51})
+            result = CombinedDefense(evaluator, cfg).analyze(clients, clustering, reference, schema)
+            self.assertEqual(result["direction_reference"], mode)
+            return result["clients"]
+
+        models = [5, 6, 4, 7, 8]
+        current = analyze(models, ROUND_START_GLOBAL)
+        legacy = analyze(models, ALL_CLIENT_MEAN)
+        for cid, value in current.items():
+            self.assertAlmostEqual(value["direction"]["angle"], 0., delta=0.0001)
+            self.assertEqual(value["direction"]["score"], 1)
+            for component in ("magnitude", "clustering", "validation"):
+                self.assertEqual(value[component], legacy[cid][component])
+            self.assertEqual(value["trust_score"] - legacy[cid]["trust_score"],
+                             .25 * (1 - legacy[cid]["direction"]["score"]))
+        np.testing.assert_allclose(
+            [v["direction"]["vector_norm"] for v in current.values()],
+            np.sqrt(2) * np.array([4, 5, 3, 6, 7]))
+        np.testing.assert_allclose(
+            [v["direction"]["angle"] for v in legacy.values()], [0, 90, 0, 180, 180], atol=0.0001)
+        self.assertEqual([v["direction"]["score"] for v in legacy.values()], [1, 0, 1, 0, 0])
+
+        changed = analyze([5, 6, -20, 18, 9, 42], ROUND_START_GLOBAL)
+        self.assertEqual(current["client_1"]["direction"], changed["client_1"]["direction"])
+
+    def test_direction_numeric_cosines_and_norms(self):
+        result = measure_direction({"client_0": [2, 3, 4], "client_1": [-2, -3, -4],
+                                    "client_2": [3, 4, 5], "client_3": [20, 30, 40],
+                                    "client_4": [0, 0, 0]})
+        for cid, cosine, angle, score in (
+                ("client_1", -1., 180., 0), ("client_2", 38 / np.sqrt(1450), 3.69, 1),
+                ("client_3", 1., 0., 1), ("client_4", 0., 90., 0)):
+            self.assertAlmostEqual(result[cid]["cosine_similarity"], cosine, places=12)
+            self.assertAlmostEqual(result[cid]["angle"], angle, delta=.01)
+            self.assertEqual(result[cid]["score"], score)
+        self.assertAlmostEqual(result["client_2"]["head_vector_norm"], np.sqrt(29))
+        self.assertAlmostEqual(result["client_2"]["vector_norm"], np.sqrt(50))
+        self.assertTrue(result["client_4"]["zero_vector"])
+
     def test_direction_strict_angles_zero_convention_and_invalid_inputs(self):
         vectors = {"client_0": [1, 0], "client_2": [2, 0], "client_10": [0, 2],
                    "client_11": [-2, 0], "client_12": [0, 0]}
@@ -91,13 +148,16 @@ class DefenseMeasurementTests(unittest.TestCase):
         self.assertEqual(result["client_10"]["angle"], 90)
         self.assertAlmostEqual(result["client_11"]["angle"], 180, places=3)
         self.assertEqual([result[c]["score"] for c in vectors], [1, 1, 0, 0, 0])
-        self.assertTrue(result["client_12"]["zero_residual"])
+        self.assertTrue(result["client_12"]["zero_vector"])
         self.assertEqual(result["client_12"]["angle"], 90)
         vectors["client_0"] = [0, 0]
         result = measure_direction(vectors)
         self.assertEqual(result["client_0"]["angle"], 0)
-        self.assertTrue(all(v["head_zero_residual"] for v in result.values()))
+        self.assertTrue(all(v["head_zero_vector"] for v in result.values()))
         self.assertEqual(result["client_2"]["angle"], 90)
+        self.assertEqual(result["client_2"]["cosine_similarity"], 0)
+        self.assertEqual(result["client_2"]["score"], 0)
+        self.assertEqual(result["client_0"]["score"], 1)
         for invalid in ({"client_2": [1, 0]}, {"client_0": [np.inf, 0]},
                         {"client_0": [1, 0], "client_2": [1]}):
             with self.assertRaises(ValueError):

@@ -46,8 +46,8 @@ PyTorch or replace these interfaces with the legacy NumPyClient API.
 
 Direction, magnitude, trusted-validation, and combined-trust decisions are
 implemented in `fl_defense/detection/` and integrated into `LoggedFedAvg`.
-Direction uses the unweighted all-client model mean; magnitude and clustering
-use the immutable round-start global model. Archival weight-shift norms remain
+Direction defaults to the immutable round-start global model and supports legacy
+all-client mean centering. Magnitude and clustering use the round-start global model. Archival weight-shift norms remain
 diagnostics. See `docs/combined-defense.md`; never invent missing component scores.
 
 ## Configuration and dynamic experiments

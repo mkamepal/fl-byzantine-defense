@@ -168,7 +168,8 @@ valid population, not evidence that density clustering is reliable at that size.
 With `trust-enabled=true` (default), `ClusteringResult.clustering_scores` is one
 component of the implemented four-check formula
 `0.25*(clustering+direction+magnitude+validation) >= 0.50`. Two passing checks suffice.
-Direction uses the all-client mean, while magnitude and clustering retain `W_t`.
+Direction defaults to `W_t`, which magnitude and clustering also use. The legacy
+direction mode uses the unweighted all-client mean.
 See [combined defense](combined-defense.md) for the full mathematical definitions,
 clean trusted holdout, configuration, and automatic Excel export. Setting
 `trust-enabled=false` restores selection by `clustering_i == 1`. Archival weight-shift
