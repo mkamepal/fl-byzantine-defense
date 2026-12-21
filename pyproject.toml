@@ -104,6 +104,7 @@ clustering-noise-distance-threshold = 1.5
 clustering-save-update-vectors = false
 clustering-save-pca-loadings = false
 num-clients = 15
+trusted-head-count = 1
 partition-method = "iid"
 partition-seed = 42
 dirichlet-alpha = 0.5

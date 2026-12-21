@@ -5,7 +5,8 @@ from math import prod
 import logging
 from flwr.app import ConfigRecord
 
-from fl_defense.data.client_identity import client_id
+from fl_defense.data.client_identity import client_id, client_role, trusted_ids_from_config
+from fl_defense.aggregation.trusted_participation import verify_trusted_participation
 from fl_defense.detection.clustering_output import persist_clustering
 from fl_defense.utils.weight_archive import save_json
 from fl_defense.attacks.evaluation import log_backdoor_evaluation
@@ -14,13 +15,19 @@ from fl_defense.attacks.model_replacement import log_round_diagnostics
 
 class LoggedFedAvg(FedAvg):
     def __init__(self, logger, num_clients, weight_archive=None, clustering_defense=None, poisoning_dir=None,
-                 combined_defense=None, **kwargs):
+                 combined_defense=None, training_schema=None, **kwargs):
         # A one-client baseline run must not wait forever for a second node.
         for key in ("min_train_nodes", "min_evaluate_nodes", "min_available_nodes"):
             kwargs.setdefault(key, min(2, num_clients))
         super().__init__(**kwargs)
         self.logger = logger
         self.num_clients = num_clients
+        metadata = getattr(logger, "config", None)
+        config = metadata.get("run_config", {}) if isinstance(metadata, dict) else {}
+        self.trusted_ids = trusted_ids_from_config({"num-clients": num_clients, **config})
+        self.training_schema = clustering_defense.schema if clustering_defense is not None else training_schema
+        if len(self.trusted_ids) > 1 and self.training_schema is None:
+            raise ValueError("Multiple trusted heads require the server's training parameter schema")
         self.weight_archive = weight_archive
         self.clustering_defense = clustering_defense
         self.poisoning_dir = poisoning_dir
@@ -40,6 +47,12 @@ class LoggedFedAvg(FedAvg):
                 "Seed (partition)": logger.config["partition_seed"],
                 "Model random seed": logger.config["model_random_seed"],
                 "Trusted head ID": clustering_defense.config.head_client,
+                "Total Clients": num_clients,
+                "Trusted Head Count": len(self.trusted_ids),
+                "Trusted Head IDs": ", ".join(self.trusted_ids),
+                "Regular Client Count": num_clients - len(self.trusted_ids),
+                "Attack Eligible Client Count": num_clients - len(self.trusted_ids),
+                "Primary Reference Client": clustering_defense.config.head_client,
                 **attack_metadata(logger.run_dir, logger.config["run_config"]),
                 "Validation-data source": combined_defense.evaluator.source,
                 **combined_defense.config.effective(),
@@ -149,22 +162,27 @@ class LoggedFedAvg(FedAvg):
             self.logger.client_event(cid, category, server_round, scalars)
             self.logger.text(
                 f"clients/{cid}/identity",
-                f"Client: {cid} | Partition: {partition_id} | Role: {info['role']} | Flower node: {message.metadata.src_node_id}",
+                f"Client: {cid} | Partition: {partition_id} | Role: {client_role(partition_id, len(self.trusted_ids))} "
+                f"| Flower node: {message.metadata.src_node_id}",
                 server_round,
             )
         return count
 
     def aggregate_train(self, server_round, replies):
         replies = list(replies)
-        if self.weight_archive is not None:
-            try:
+        try:
+            verify_trusted_participation(server_round, replies, self.trusted_ids, self._training_nodes,
+                                         self.arrayrecord_key, self.training_schema)
+            if self.weight_archive is not None:
                 clients = self.weight_archive.capture_clients(server_round, replies, self.arrayrecord_key)
-            except Exception as error:
-                if self.clustering_defense is not None:
-                    self._record_clustering_failure(server_round, error)
-                    self.clustering_defense.release()
-                    self.weight_archive.baseline = None
-                raise
+        except Exception as error:
+            if self.weight_archive is not None:
+                self.weight_archive.baseline = None
+            if self.clustering_defense is not None:
+                self.clustering_defense.release()
+                self._record_clustering_failure(server_round, error)
+            raise
+        if self.weight_archive is not None:
             for client in clients:
                 shift = client["shift"]
                 self.logger.client_event(client["client_id"], "weight_shift", server_round,
@@ -235,6 +253,8 @@ class LoggedFedAvg(FedAvg):
             persist_clustering(self.logger, result, artifacts)
             if self.combined_defense is not None:
                 record = self.combined_defense.analyze(clients, result, defense.reference, defense.schema)
+                record["trusted_head_count"] = len(self.trusted_ids)
+                record["trusted_client_ids"] = list(self.trusted_ids)
                 selected = [cid for cid, value in record["clients"].items() if value["selected"]]
                 for cid, value in record["clients"].items():
                     self.logger.client_event(cid, "detection/trust", server_round, {

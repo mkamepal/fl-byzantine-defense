@@ -16,6 +16,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from fl_defense.data.client_identity import client_role
 from fl_defense.detection.defense_config import DIRECTION_REFERENCES, ROUND_START_GLOBAL
 from fl_defense.detection.parameters import client_number
 from fl_defense.utils.defense_confusion import load_run_assignments
@@ -63,7 +64,7 @@ def attack_metadata(run_dir, config):
 
 
 def headers(sheet):
-    return ["Round", "Client ID"] + [name for name, _ in COLUMNS[sheet]]
+    return ["Round", "Client ID"] + [name for name, _ in COLUMNS[sheet]] + ["Client Role"]
 
 
 def _value(record, path):
@@ -73,11 +74,12 @@ def _value(record, path):
     return value
 
 
-def _validate_row(sheet, row):
+def _validate_row(sheet, row, trusted_head_count):
     if len(row) != len(headers(sheet)) or type(row[0]) is not int or row[0] < 1:
         raise ValueError("Invalid completed-round row")
-    client_number(row[1])
-    for (header, path), value in zip(COLUMNS[sheet], row[2:], strict=True):
+    if row[-1] != client_role(client_number(row[1]), trusted_head_count):
+        raise ValueError(f"Invalid Client Role for {row[1]} in {sheet}")
+    for (header, path), value in zip(COLUMNS[sheet], row[2:-1], strict=True):
         if header == "Head Client ID":
             client_number(value)
         elif header == "Direction Vector Baseline":
@@ -114,13 +116,13 @@ def _validate_row(sheet, row):
                 raise ValueError(f"Invalid {header}")
 
 
-def _validate_alignment(tables, direction_reference=None):
+def _validate_alignment(tables, direction_reference=None, trusted_head_count=1):
     keys = set(tables["Scores"])
     if any(set(table) != keys for table in tables.values()):
         raise ValueError("Workbook round/client measurements are misaligned")
     for sheet, table in tables.items():
         for row in table.values():
-            _validate_row(sheet, row)
+            _validate_row(sheet, row, trusted_head_count)
     direction_columns = headers("Direction")
     head_column = direction_columns.index("Head Client ID")
     reference_column = direction_columns.index("Direction Vector Baseline")
@@ -129,7 +131,7 @@ def _validate_alignment(tables, direction_reference=None):
         "Head Direction Vector L2 Norm", "Head Zero Direction Vector"))
     for key, scores in tables["Scores"].items():
         for i, sheet in enumerate(("Clustering", "Direction", "Magnitude", "Validation"), start=2):
-            if scores[i] != tables[sheet][key][-1]:
+            if scores[i] != tables[sheet][key][-2]:
                 raise ValueError("Workbook component scores are misaligned")
         direction = tables["Direction"][key]
         if direction_reference is not None and direction[reference_column] != direction_reference:
@@ -150,12 +152,17 @@ def _validate_alignment(tables, direction_reference=None):
                 raise ValueError(f"Round reference measurements are misaligned in {sheet}")
 
 
-def round_tables(result):
+def round_tables(result, trusted_head_count=None):
+    if trusted_head_count is None:
+        trusted_head_count = result.get("trusted_head_count", 1)
+    if result.get("trusted_head_count", trusted_head_count) != trusted_head_count:
+        raise ValueError("Completed-round trusted head count differs from effective configuration")
     rnd, head, clients = result["round"], result["head_client"], result["clients"]
     if not clients or head not in clients:
         raise ValueError("Completed round is empty or missing its trusted head")
     tables = {sheet: {} for sheet in COLUMNS}
     for cid in sorted(clients, key=client_number):
+        role = client_role(client_number(cid), trusted_head_count)
         record = {**clients[cid], "head_client": head, "direction_reference": result["direction_reference"]}
         for sheet, columns in COLUMNS.items():
             values = []
@@ -166,8 +173,8 @@ def round_tables(result):
                 elif path == "clustering.pca_coordinates":
                     value = json.dumps(value, allow_nan=False)
                 values.append(value)
-            tables[sheet][rnd, cid] = (rnd, cid, *values)
-    _validate_alignment(tables)
+            tables[sheet][rnd, cid] = (rnd, cid, *values, role)
+    _validate_alignment(tables, trusted_head_count=trusted_head_count)
     return tables
 
 
@@ -177,6 +184,7 @@ class DefenseExcel:
         if not self.run_dir.is_dir():
             raise ValueError("Excel output must belong to an existing current run directory")
         self.path = self.run_dir / "defense_scores.xlsx"
+        self.trusted_head_count = metadata.get("Trusted Head Count", 1)
         self.metadata = {
             **metadata,
             "direction_reference": metadata.get("direction_reference", ROUND_START_GLOBAL),
@@ -212,7 +220,7 @@ class DefenseExcel:
                     if key in tables[sheet]:
                         raise ValueError("Duplicate existing round/client rows")
                     tables[sheet][key] = row
-            _validate_alignment(tables, self.metadata["direction_reference"])
+            _validate_alignment(tables, self.metadata["direction_reference"], self.trusted_head_count)
         finally:
             book.close()
         return tables
@@ -275,7 +283,7 @@ class DefenseExcel:
                 if ("Validation-data source" in self.metadata and
                         result["validation_source"] != self.metadata["Validation-data source"]):
                     raise ValueError("Completed-round validation source differs from effective configuration")
-                for sheet, table in round_tables(result).items():
+                for sheet, table in round_tables(result, self.trusted_head_count).items():
                     incoming[sheet].update(table)
             with FileLock(str(self.run_dir / ".defense_scores.lock")):
                 tables = self._read_existing()
@@ -285,7 +293,7 @@ class DefenseExcel:
                         if key in tables[sheet] and not _same_row(tables[sheet][key], row):
                             raise ValueError(f"Conflicting completed history: {key}")
                         tables[sheet][key] = row
-                _validate_alignment(tables, self.metadata["direction_reference"])
+                _validate_alignment(tables, self.metadata["direction_reference"], self.trusted_head_count)
                 book = Workbook()
                 book.remove(book.active)
                 try:

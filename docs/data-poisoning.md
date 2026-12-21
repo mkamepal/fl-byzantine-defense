@@ -124,17 +124,21 @@ positive distribution weight, as in the example above.
 
 ## Reproducible malicious-client assignment
 
-The candidate pool excludes `client_0`, the configured attack head, and the
-configured clustering reference (if different). All protected IDs must exist in
-this run. No head exclusion override can poison a trusted reference.
+The first `trusted-head-count` partitions are protected. Both configured head
+references must belong to this group. The server records the ordered IDs in
+`trusted_client_ids` and `protected_clients`. Workers verify this manifest against
+the run configuration before using training overlays. Trusted workers use their
+own clean training split.
 
-For enabled attacks, the effective count is:
+For enabled attacks with one trusted head the effective count is
 
 ```text
 min(requested_num_malicious, eligible_client_count,
     floor(total_client_count * max_fake_ratio))
 ```
 
+With multiple heads, a request above either limit fails before launch. For
+example, 15 clients, five heads and a 0.7 ratio allow up to ten assignments.
 A local `np.random.RandomState(seed)` chooses clients without replacement. Selected
 IDs are sorted numerically. Assignment is fixed for the entire experiment, including
 partial participation. Disabled attacks have an effective count of zero.

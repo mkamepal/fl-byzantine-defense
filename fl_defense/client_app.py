@@ -9,7 +9,7 @@ from flwr.app import ArrayRecord, ConfigRecord, Context, Message, MetricRecord, 
 from flwr.clientapp import ClientApp
 
 from fl_defense.data.cifar10 import load_client_split
-from fl_defense.data.client_identity import client_id, client_role
+from fl_defense.data.client_identity import client_id, client_role, is_trusted_client, trusted_ids_from_config
 from fl_defense.data.partitioning import PartitionSettings
 from fl_defense.models.resnet56 import load_model
 from fl_defense.utils.training_logs import ClientTrainingLogger
@@ -29,10 +29,10 @@ from fl_defense.attacks.model_replacement import (
 app = ClientApp()
 
 
-def client_info(partition_id, local_epochs=None, model=None, server_round=None):
+def client_info(partition_id, local_epochs=None, model=None, server_round=None, trusted_head_count=1):
     """Non-aggregated metadata; no images or datasets travel in these records."""
     info = {"client-id": client_id(partition_id), "partition-id": partition_id,
-            "role": client_role(partition_id)}
+            "role": client_role(partition_id, trusted_head_count)}
     if local_epochs is not None:
         info["local-epochs"] = local_epochs
     if model is not None:
@@ -65,18 +65,19 @@ def train(msg: Message, context: Context):
         raise ValueError('Disabled attacks must not receive poisoning overlays')
     server_round = msg.content["config"]["server-round"]
     cid = client_id(partition_id)
+    trusted = trusted_ids_from_config(context.run_config)
     replacement_client = False
     replacement_active = False
     summary = None
-    if attack_settings.enabled and 'model_replacement' in attack_settings.enabled_types:
+    if attack_settings.enabled:
         summary = load_assignment(poisoning_dir, attack_settings, num_partitions,
-                                  context.run_config.get('clustering-head-client', 'client_0'))
+                                  context.run_config.get('clustering-head-client', 'client_0'), trusted)
         replacement_client = summary['assignments'].get(cid) == 'model_replacement'
         replacement_active = replacement_client and attack_settings.replacement_active(server_round)
     x_train, y_train = load_training_data(
         partition_id, num_partitions, context.run_config.get("dataset-dir"),
         PartitionSettings.from_config(context.run_config), poisoning_dir,
-        apply_overlay=not replacement_client or replacement_active,
+        apply_overlay=not is_trusted_client(cid, trusted) and (not replacement_client or replacement_active),
     )
     record_client_memory("after_data_load")
 
@@ -107,7 +108,7 @@ def train(msg: Message, context: Context):
     callbacks = []
     if context.run_config.get("verbose", False):
         server_round = msg.content["config"]["server-round"]
-        callbacks.append(ClientTrainingLogger(partition_id, server_round, epochs))
+        callbacks.append(ClientTrainingLogger(partition_id, server_round, epochs, len(trusted)))
 
     # Train the model
     record_client_memory("before_train")
@@ -166,7 +167,7 @@ def train(msg: Message, context: Context):
         metrics["train_acc"] = train_acc
     content = RecordDict({"arrays": model_record, "metrics": MetricRecord(metrics),
                           "client-info": client_info(partition_id, len(history.epoch), model,
-                                                     msg.content["config"]["server-round"])})
+                                                     server_round, len(trusted))})
     return Message(content=content, reply_to=msg)
 
 
@@ -208,7 +209,8 @@ def evaluate(msg: Message, context: Context):
         "eval_loss": eval_loss,
         "num-examples": len(x_validation),
     }
-    content = RecordDict({"metrics": MetricRecord(metrics), "client-info": client_info(partition_id)})
+    info = client_info(partition_id, trusted_head_count=context.run_config.get("trusted-head-count", 1))
+    content = RecordDict({"metrics": MetricRecord(metrics), "client-info": info})
     attack_settings = AttackConfig.from_config(context.run_config)
     if attack_settings.enabled and attack_settings.evaluate_asr and attack_settings.has_backdoor:
         record_client_memory("before_asr")

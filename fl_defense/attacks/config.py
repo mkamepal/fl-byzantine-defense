@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from fl_defense.attacks.common import CIFAR10_CLASSES, probability, validate_seed, validate_target
+from fl_defense.data.client_identity import get_trusted_client_ids
 from fl_defense.detection.parameters import client_number
 
 ATTACK_NAMES = ("label_flip", "backdoor", "model_replacement")
@@ -152,14 +153,25 @@ class AttackConfig:
                 "seed_mode": "shared_RandomState_seed_no_round_offset", "assignment_fixed_across_rounds": True}
 
 
-def assign_attacks(num_clients, settings, reference_client="client_0"):
+def assign_attacks(num_clients, settings, reference_client="client_0", trusted_client_ids=("client_0",)):
     if type(num_clients) is not int or num_clients < 1:
         raise ValueError("num_clients must be a positive integer")
-    protected = {"client_0", settings.head_client, reference_client}
+    trusted = tuple(trusted_client_ids)
+    if trusted != ("client_0",):
+        if trusted != get_trusted_client_ids(num_clients, len(trusted)):
+            raise ValueError("Trusted IDs must follow numerical partition order starting at client_0")
+        if settings.head_client not in trusted or reference_client not in trusted:
+            raise ValueError("Both configured references must belong to the trusted group")
+    protected = {*trusted, settings.head_client, reference_client}
     if any(client_number(cid) >= num_clients for cid in protected):
         raise ValueError("An attack/head reference is outside the configured client population")
     candidates = [f"client_{i}" for i in range(num_clients) if f"client_{i}" not in protected]
-    count = min(settings.num_malicious, len(candidates), math.floor(num_clients * settings.max_fake_ratio)) if settings.enabled else 0
+    limit = math.floor(num_clients * settings.max_fake_ratio)
+    if settings.enabled and len(trusted) > 1 and settings.num_malicious > min(len(candidates), limit):
+        raise ValueError(f"Requested {settings.num_malicious} malicious clients, but only "
+                         f"{len(candidates)} are eligible and attacks-max-fake-ratio permits "
+                         f"{limit} of {num_clients} total clients")
+    count = min(settings.num_malicious, len(candidates), limit) if settings.enabled else 0
     rng = np.random.RandomState(settings.seed)
     chosen = sorted(rng.choice(candidates, size=count, replace=False).tolist(), key=client_number)
     distribution = settings.normalized_distribution()
@@ -178,6 +190,7 @@ def assign_attacks(num_clients, settings, reference_client="client_0"):
                          "total_clients": num_clients, "eligible_clients": len(candidates),
                          "malicious_client_fraction": count / num_clients,
                          "protected_clients": sorted(protected, key=client_number),
+                         "trusted_client_ids": list(trusted), "trusted_head_count": len(trusted),
                          "selected_client_ids": chosen, "assignments": assignments,
                          "attack_counts": {name: types.count(name) for name in sorted(settings.enabled_types)},
                          "parameters": settings.effective()}

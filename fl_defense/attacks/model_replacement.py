@@ -35,16 +35,20 @@ def population_scale(summary):
             'scale_assumption': 'full_population_sample_weights; representative participation; server step=1'}
 
 
-def load_assignment(poisoning_dir, settings, num_clients, reference_client):
+def load_assignment(poisoning_dir, settings, num_clients, reference_client, trusted_client_ids=("client_0",)):
     """Validate the server-prepared assignment before choosing a worker branch."""
     if not poisoning_dir:
         raise ValueError('Model replacement requires prepared attack artifacts')
     summary = json.loads((Path(poisoning_dir).parent / 'assignment_and_poisoning.json').read_text())
-    expected, _ = assign_attacks(num_clients, settings, reference_client)
+    expected, plan = assign_attacks(num_clients, settings, reference_client, trusted_client_ids)
     # JSON normalizes tuple fields in the dataclass to lists.
     parameters = json.loads(json.dumps(settings.effective()))
-    if (summary['total_clients'] != num_clients or summary['assignments'] != expected
-            or summary['parameters'] != parameters):
+    fields = ['total_clients', 'assignments', 'protected_clients', 'eligible_clients',
+              'selected_client_ids', 'effective_num_malicious', 'requested_num_malicious', 'attack_counts']
+    for key in ('trusted_client_ids', 'trusted_head_count'):
+        if len(trusted_client_ids) > 1 or key in summary:
+            fields.append(key)
+    if any(summary.get(key) != plan[key] for key in fields) or summary['parameters'] != parameters:
         raise ValueError('Attack manifest does not match effective configuration')
     clients = summary['clients']
     if len(clients) != num_clients or {c['client_id'] for c in clients} != {f'client_{i}' for i in range(num_clients)}:
@@ -52,7 +56,10 @@ def load_assignment(poisoning_dir, settings, num_clients, reference_client):
     for c in clients:
         if c['attack'] != expected.get(c['client_id']) or type(c['training_samples']) is not int or c['training_samples'] <= 0:
             raise ValueError('Invalid attack manifest client metadata')
-    if summary['model_replacement']['estimated_scale'] != population_scale(summary)['estimated_scale']:
+        if c['client_id'] in trusted_client_ids and c['poisoned_samples'] != 0:
+            raise ValueError(f"Trusted client {c['client_id']} has poisoned training samples")
+    if ('model_replacement' in settings.enabled_types
+            and summary['model_replacement']['estimated_scale'] != population_scale(summary)['estimated_scale']):
         raise ValueError('Model replacement population scale mismatch')
     return summary
 

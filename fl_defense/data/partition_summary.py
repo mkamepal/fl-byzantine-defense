@@ -22,7 +22,7 @@ CLASS_NAMES = (
 )
 
 
-def partition_statistics(labels, partitions, settings, run_id):
+def partition_statistics(labels, partitions, settings, run_id, trusted_head_count=1):
     validate_partitions(partitions, len(labels))
     if labels.ndim != 1 or not np.issubdtype(labels.dtype, np.integer):
         raise ValueError("CIFAR-10 labels must be a one-dimensional integer array")
@@ -34,7 +34,7 @@ def partition_statistics(labels, partitions, settings, run_id):
             "run_id": run_id,
             "client_id": client_id(partition_id),
             "partition_id": partition_id,
-            "role": client_role(partition_id),
+            "role": client_role(partition_id, trusted_head_count),
             "partition_method": settings.method,
             "random_seed": settings.seed,
             "validation_fraction": 0.2,
@@ -107,7 +107,7 @@ def prepare_partition_summary(config, num_partitions, run_id, output_path):
     dataset_dir = resolve_dataset_dir(config.get("dataset-dir"))
     _, labels = _load_local_training_data(dataset_dir)
     partitions = _partition_plan(dataset_dir, num_partitions, settings)
-    rows = partition_statistics(labels, partitions, settings, run_id)
+    rows = partition_statistics(labels, partitions, settings, run_id, config.get("trusted-head-count", 1))
     output = Path(output_path)
     write_summary(rows, output)
     print_summary(rows)

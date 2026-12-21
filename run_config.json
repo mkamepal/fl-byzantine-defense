@@ -5,6 +5,7 @@
     "client-resources-num-gpus": 0.25
   },
   "training": {
+    "trusted-head-count": 5,
     "dataset-dir": "/home/ren-admin/Desktop/fl-byzantine-defense/datasets",
     "num-server-rounds": 3,
     "local-epochs": 2,

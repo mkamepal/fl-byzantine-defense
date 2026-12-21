@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from fl_defense.attacks.config import ATTACK_NAMES
+from fl_defense.data.client_identity import trusted_ids_from_config
 from fl_defense.detection.parameters import client_number
 from fl_defense.utils.weight_archive import _publish, save_json
 
@@ -46,6 +47,13 @@ def load_run_assignments(run_dir, config):
         raise ValueError("Attack assignment population differs from this run")
     assignments = summary["assignments"]
     _validate_assignments(assignments, config["num-clients"])
+    trusted = trusted_ids_from_config(config)
+    if set(trusted).intersection(assignments):
+        raise ValueError("Attack assignments include a trusted client")
+    if len(trusted) > 1 and (summary.get("protected_clients") != list(trusted)
+                            or summary.get("trusted_client_ids") != list(trusted)
+                            or summary.get("trusted_head_count") != len(trusted)):
+        raise ValueError("Trusted attack manifest differs from this run")
     if summary.get("effective_num_malicious", len(assignments)) != len(assignments):
         raise ValueError("Effective malicious count differs from saved assignments")
     return assignments
@@ -126,6 +134,7 @@ def save_defense_confusion(logger, completed_rounds, num_rounds):
     metadata = {
         "flower_run_id": str(logger.config["flower_run_id"]),
         "experiment_id": logger.experiment_id,
+        "trusted_client_ids": list(trusted_ids_from_config(config)),
         "completed_rounds": sorted(completed_rounds),
         "ground_truth_source": ground_truth_source,
         "ground_truth_policy": "Fixed configured malicious-client assignment, including inactive "

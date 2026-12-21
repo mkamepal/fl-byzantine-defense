@@ -9,9 +9,10 @@ from fl_defense.data.client_identity import client_id, client_role
 class ClientTrainingLogger(keras.callbacks.Callback):
     """Emit complete log records instead of terminal progress-bar updates."""
 
-    def __init__(self, partition_id, server_round, epochs):
+    def __init__(self, partition_id, server_round, epochs, trusted_head_count=1):
         super().__init__()
-        self.prefix = f"[round={server_round} client={client_id(partition_id)} role={client_role(partition_id)}]"
+        role = client_role(partition_id, trusted_head_count)
+        self.prefix = f"[round={server_round} client={client_id(partition_id)} role={role}]"
         self.epochs = epochs
         self.logger = logging.getLogger("flwr")
 

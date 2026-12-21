@@ -234,7 +234,9 @@ The workbook contains `Scores`, `Direction`, `Magnitude`, `Validation`,
 client per completed round, numeric round/client ordering, frozen headers,
 filters, typed numeric/Boolean cells, and percentage display for fractional
 accuracies. The clustering sheet stores **all** PCA coordinates in a labeled JSON
-field. Configuration records effective settings, head, validation source, run,
+field. Each per-client sheet appends `Client Role`, derived by the server from
+the partition and trusted head count. Configuration lists the trusted IDs,
+regular and attack-eligible counts, primary reference, effective settings, validation source, run,
 model, dataset, available seeds, attack configuration, and available code revision.
 **Fake client count** counts the fixed assignments saved in
 `attacks/assignment_and_poisoning.json` after population limits and head protection.

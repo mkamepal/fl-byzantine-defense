@@ -10,6 +10,8 @@ import uuid
 import numpy as np
 import tensorflow as tf
 
+from fl_defense.data.client_identity import client_id, client_role, trusted_ids_from_config
+
 
 def code_revision():
     """Report only an available commit; bundled apps/checkouts may lack history."""
@@ -25,6 +27,7 @@ class ExperimentLogger:
     """Use as a context manager in ServerApp; never instantiate inside clients."""
 
     def __init__(self, results_dir, flower_run_id, config, model_name):
+        trusted = trusted_ids_from_config(config)
         root = Path(results_dir).expanduser()
         if not root.is_absolute():
             raise ValueError("results-dir must be absolute for Flower subprocesses")
@@ -40,6 +43,10 @@ class ExperimentLogger:
             "aggregation": ("combined-trust-filtered FedAvg" if config.get("trust-enabled", True)
                             else "clustering-filtered FedAvg") if config.get("clustering-enabled", False) else "FedAvg",
             "num_clients": config["num-clients"],
+            "trusted_head_count": len(trusted),
+            "trusted_client_ids": list(trusted),
+            "regular_client_count": config["num-clients"] - len(trusted),
+            "client_roles": {client_id(i): client_role(i, len(trusted)) for i in range(config["num-clients"])},
             "num_rounds": config["num-server-rounds"],
             "partition_seed": config.get("partition-seed", 42),
             "partition_method": config.get("partition-method", "iid"),
@@ -142,7 +149,7 @@ def log_dataset(logger, config, rows):
     images, labels = _load_local_training_data(root)
     plan = _partition_plan(root, len(rows), settings)
     # Validate both the supplied report and actual assignment/class counts.
-    if rows != partition_statistics(labels, plan, settings, rows[0]["run_id"]):
+    if rows != partition_statistics(labels, plan, settings, rows[0]["run_id"], config.get("trusted-head-count", 1)):
         raise ValueError("TensorBoard dataset report differs from the actual partition plan")
     for row, partition in zip(rows, plan):
         cid = row["client_id"]

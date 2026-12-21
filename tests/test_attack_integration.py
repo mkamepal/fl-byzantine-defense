@@ -213,6 +213,37 @@ class AttackIntegrationTests(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     load_training_data(0, 5, root, PartitionSettings(), str(Path(root) / 'missing'))
 
+    def test_multiple_trusted_workers_train_and_evaluate_on_their_own_splits(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = config_for(root, clients=5, **{"trusted-head-count": 3, "attacks-num-malicious": 2})
+            with ExperimentLogger(root, 14, config, "synthetic") as logger, \
+                    patch("fl_defense.utils.image_previews.log_labeled_previews"), \
+                    patch.object(client_app, "load_model", side_effect=small_model):
+                overlays = prepare_attack_datasets(logger, config)
+                model = small_model()
+                initial = ArrayRecord(model.get_weights())
+                strategy = LoggedFedAvg(logger, 5, poisoning_dir=overlays, training_schema=model_schema(model))
+                grid = SimpleNamespace(get_node_ids=lambda: [101, 104, 103, 100, 102])
+                responses = []
+                for request in strategy.configure_train(1, initial, ConfigRecord(), grid):
+                    i = request.metadata.dst_node_id - 100
+                    context = SimpleNamespace(run_config=config, node_config={"partition-id": i, "num-partitions": 5})
+                    with patch.object(client_app, "load_training_data", wraps=load_training_data) as load:
+                        reply = client_app.train(request, context)
+                        self.assertEqual(load.call_args.args[0], i)
+                        self.assertEqual(load.call_args.kwargs["apply_overlay"], i >= 3)
+                    role = "trusted_head" if i < 3 else "client"
+                    self.assertEqual(reply.content["client-info"]["role"], role)
+                    responses.append(reply)
+                aggregated, _ = strategy.aggregate_train(1, responses)
+                for request in strategy.configure_evaluate(1, aggregated, ConfigRecord(), grid):
+                    i = request.metadata.dst_node_id - 100
+                    context = SimpleNamespace(run_config=config, node_config={"partition-id": i, "num-partitions": 5})
+                    with patch.object(client_app, "load_client_split", wraps=cifar10.load_client_split) as load:
+                        reply = client_app.evaluate(request, context)
+                        self.assertEqual(load.call_args.args[:3], (i, 5, "validation"))
+                    self.assertEqual(reply.content["client-info"]["role"], "trusted_head" if i < 3 else "client")
+
     def test_synthetic_real_client_training_two_rounds_and_no_defense_oracle(self):
         """Real tiny Keras fit/evaluate and Flower strategy, with synthetic CIFAR-shaped data."""
         with tempfile.TemporaryDirectory() as root:

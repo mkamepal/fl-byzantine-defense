@@ -11,6 +11,7 @@ from fl_defense.aggregation.logged_fedavg import LoggedFedAvg
 
 from fl_defense.models.resnet56 import load_model
 from fl_defense.data.partition_summary import prepare_partition_summary
+from fl_defense.data.client_identity import trusted_client_summary, trusted_ids_from_config
 from fl_defense.utils.tensorboard import ExperimentLogger, log_dataset
 from fl_defense.utils.weight_archive import WeightArchive
 from fl_defense.utils.tensorflow_devices import configure_server_devices
@@ -50,6 +51,8 @@ def main(grid: Grid, context: Context) -> None:
     fraction_train = context.run_config["fraction-train"]
 
     num_clients = context.run_config["num-clients"]
+    trusted = trusted_ids_from_config(context.run_config)
+    print(trusted_client_summary(num_clients, trusted), flush=True)
     clustering_config = None
     if context.run_config.get("clustering-enabled", False):
         clustering_config = ClusteringConfig.from_config(context.run_config)
@@ -70,12 +73,13 @@ def main(grid: Grid, context: Context) -> None:
         )
         log_dataset(logger, context.run_config, rows)
         poisoning_dir = prepare_attack_datasets(logger, context.run_config)
-        archive = (WeightArchive(logger.run_dir, num_clients, model)
+        archive = (WeightArchive(logger.run_dir, num_clients, model, len(trusted))
                    if context.run_config.get("save-client-weights", True) else None)
         defense = None
         combined = None
+        schema = model_schema(model) if clustering_config is not None or len(trusted) > 1 else None
         if clustering_config is not None:
-            defense = ClusteringDefense(model_schema(model), clustering_config)
+            defense = ClusteringDefense(schema, clustering_config)
             logger.save_json("clustering_config.json", defense.config.effective())
             logger.save_json("clustering_parameter_schema.json", json.loads(schema_json(defense.schema)))
             if context.run_config.get("trust-enabled", True):
@@ -88,10 +92,13 @@ def main(grid: Grid, context: Context) -> None:
                 combined = CombinedDefense(evaluator, DefenseConfig.from_config(context.run_config))
                 logger.save_json("defense_config.json", {**combined.config.effective(),
                                                         "head_client": clustering_config.head_client,
+                                                        "trusted_client_ids": list(trusted),
+                                                        "trusted_head_count": len(trusted),
                                                         "validation_source": evaluator.source})
         strategy = LoggedFedAvg(logger, num_clients, weight_archive=archive,
                                clustering_defense=defense, fraction_train=fraction_train,
-                               poisoning_dir=poisoning_dir, combined_defense=combined)
+                               poisoning_dir=poisoning_dir, combined_defense=combined,
+                               training_schema=schema)
         result = strategy.start(grid=grid, initial_arrays=arrays, num_rounds=num_rounds)
         logger.save_json("metrics.json", {
             "training": {r: dict(m) for r, m in result.train_metrics_clientapp.items()},

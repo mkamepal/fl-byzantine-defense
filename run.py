@@ -73,7 +73,7 @@ def encode_toml(settings):
     return "\n".join(lines) + "\n"
 
 
-def prepare_run_config(config, project, clients=None, rounds=None, pca_components=None):
+def prepare_run_config(config, project, clients=None, rounds=None, pca_components=None, trusted_head_count=None):
     """Resolve one experiment without modifying the input config or its file."""
     # Keep process-cleanup helpers and --help independent of ML dependencies.
     from fl_defense.utils.experiment_config import validate_experiment_config
@@ -90,6 +90,8 @@ def prepare_run_config(config, project, clients=None, rounds=None, pca_component
         simulation["num-supernodes"] = clients
     if rounds is not None:
         training["num-server-rounds"] = rounds
+    if trusted_head_count is not None:
+        training["trusted-head-count"] = trusted_head_count
     if pca_components is not None:
         training["clustering-n-components"] = pca_components
     # The simulated population is the single source of truth for partition count.
@@ -105,12 +107,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run Flower with per-experiment configuration overrides.")
     parser.add_argument("--config", type=Path, default=project / "run_config.json", help="Experiment JSON file")
     parser.add_argument("--clients", type=int, help="Number of simulated clients for this run")
+    parser.add_argument("--trusted-head-count", type=int, help="Number of trusted partitions starting at client_0")
     parser.add_argument("--rounds", type=int, help="Number of federated rounds for this run")
     parser.add_argument("--pca-components", type=int, help="Explicit clustering PCA dimension (no automatic reduction)")
     args = parser.parse_args(argv)
     try:
         config = prepare_run_config(json.loads(args.config.expanduser().read_text()), project,
-                                    args.clients, args.rounds, args.pca_components)
+                                    args.clients, args.rounds, args.pca_components, args.trusted_head_count)
     except (ValueError, KeyError, OSError) as error:
         parser.error(str(error))
     training = config["training"]
@@ -118,6 +121,7 @@ def main(argv=None):
                   if training.get("clustering-enabled", False) else "disabled")
     selection = ("combined trust" if training.get("trust-enabled", True) else "clustering only") if training.get("clustering-enabled", False) else "FedAvg"
     print(f"Experiment: clients={training['num-clients']}, rounds={training['num-server-rounds']}, "
+          f"trusted heads={training.get('trusted-head-count', 1)}, "
           f"fraction-train={training.get('fraction-train', 1.0)}, clustering={clustering}, selection={selection}", flush=True)
     # Flower accepts TOML files for both options. Files avoid the inline
     # parser's inability to handle escaped quotes inside JSON-valued strings.

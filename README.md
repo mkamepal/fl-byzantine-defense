@@ -252,8 +252,22 @@ training images, partitioned across clients with a fixed 80/20 local split.
 ### Client identities and partition summary
 
 Partition `N` always belongs to `client_N`, independent of worker process, node ID,
-or execution order. `client_0` is designated `trusted_head` in logs and exported
-metadata. This designation does not change sampling, aggregation, or training.
+or execution order. Set `training.trusted-head-count` to a positive integer smaller
+than the population. The Flower default is one. The first K partitions have role
+`trusted_head` throughout the run and the rest have role `client`. Each client
+trains and evaluates on its own partition. Both configured head IDs must belong
+to the trusted group.
+
+The current IID configuration uses 15 clients, five trusted heads (`client_0`
+through `client_4`), zero malicious clients and three rounds. To run it, use
+`python run.py --clients 15 --trusted-head-count 5 --rounds 3`. Validate the
+five attack scenarios with `python run_malicious_sweep.py --dry-run`.
+
+Multiple heads require `fraction-train=1.0`. The server checks every trusted
+training response before aggregation and stops on missing, duplicate or invalid
+trusted replies. Phase 1 keeps a single scoring reference (default `client_0`)
+and the clean `client_0` validation holdout. All additional heads go through
+ordinary scoring and selection, including possible rejection.
 
 Before the first training round, the server prints every configured client's actual counts
 for each CIFAR-10 class and saves `partition_summary.csv` inside the experiment's
@@ -476,8 +490,9 @@ disabled by default. To run the default mixture, add/change these settings insid
 ```
 
 With 15 clients, this assigns two label-flipping clients and one backdoor client,
-excluding the head. The effective count is capped by eligible clients and the
-configured malicious ratio. Use just one name in `attacks-enabled-types` for a
+excluding all trusted heads. The eligible population and the configured ratio
+of total clients limit the count. Multi-head runs reject excess requests during
+preflight. Single-head runs cap the effective count. Use just one name in `attacks-enabled-types` for a
 single attack, `attacks-num-malicious=0` for zero poisoned clients, or
 `attacks-enabled=false` to disable the feature entirely.
 
@@ -512,17 +527,17 @@ Client and round counts can vary between experiments without code edits:
 
 ```bash
 python run.py --clients 15 --rounds 20
-python run.py --clients 5 --rounds 3
-python run.py --clients 2 --rounds 2 --pca-components 1
+python run.py --clients 5 --trusted-head-count 3 --rounds 3
+python run.py --clients 2 --trusted-head-count 1 --rounds 2 --pca-components 1
 ```
 
-These override `simulation.num-supernodes` and `training.num-server-rounds` for
+These override the population, trusted head count and rounds for
 that invocation only; the launcher keeps the partition count synchronized and
 checks the settings before launching Flower. `--config path/to/experiment.json`
 selects a different configuration file. Omitting the options uses `run_config.json`.
 The default two PCA components require at least three participating clients;
-two-client clustering requires an explicit one-component choice. One-client
-baseline runs require clustering to be disabled. Client IDs remain stable within
+two-client clustering requires an explicit one-component choice and one trusted
+head. Leave at least one regular client. Client IDs remain stable within
 each run, and every run gets its own output directory.
 
 Set `training.clustering-enabled` to `true` in `run_config.json`, install the updated
@@ -559,7 +574,8 @@ saves `results/tensorboard/run_.../defense_scores.xlsx` and compact
 Validation, Clustering, and Configuration sheets. In Direction, column F shows the
 angle between the round-start global weights and each client's submitted weights,
 including the head. Column G shows the angle used for scoring against the head.
-Configuration lists the effective fake client count and the assigned attack
+Each per-client sheet ends with `Client Role`. Configuration lists the trusted IDs,
+population counts, primary reference, effective fake client count and the assigned attack
 or clean status for every client. Atomic saves preserve earlier
 rounds on later failure. Editing workbook configuration does not recalculate scores.
 No separate export command is required. Baseline and clustering-only modes retain

@@ -11,6 +11,7 @@ from fl_defense.attacks.config import AttackConfig, assign_attacks, BACKDOOR_TYP
 from fl_defense.attacks.dispatch import apply_attacks_for_client
 from fl_defense.data.cifar10 import load_client_split, resolve_dataset_dir, _partition_plan
 from fl_defense.data.partitioning import PartitionSettings
+from fl_defense.data.client_identity import trusted_ids_from_config
 from fl_defense.utils.weight_archive import _publish, save_json
 
 
@@ -48,7 +49,8 @@ def prepare_attack_datasets(logger, config):
     from fl_defense.utils.image_previews import log_labeled_previews
     from fl_defense.data.partition_summary import CLASS_NAMES
 
-    assignments, summary = assign_attacks(num_clients, settings, config.get('clustering-head-client', 'client_0'))
+    trusted = trusted_ids_from_config(config)
+    assignments, summary = assign_attacks(num_clients, settings, config.get('clustering-head-client', 'client_0'), trusted)
     _log_attack_assignments(num_clients, assignments, enabled=True, protected=summary['protected_clients'])
     root = resolve_dataset_dir(config.get('dataset-dir'))
     partition_settings = PartitionSettings.from_config(config)
@@ -61,7 +63,7 @@ def prepare_attack_datasets(logger, config):
     for partition_id, partition in enumerate(plan):
         cid = f'client_{partition_id}'
         images, labels = load_client_split(partition_id, num_clients, 'train', root, partition_settings)
-        poisoned = apply_attacks_for_client(images, labels, cid, assignments, settings, settings.seed)
+        poisoned = apply_attacks_for_client(images, labels, cid, assignments, settings, settings.seed, trusted)
         positions = np.flatnonzero(poisoned.mask)
         stamped = (poisoned.images[positions] if assignments.get(cid) in BACKDOOR_TYPES
                    else np.empty((0, *images.shape[1:]), dtype=images.dtype))

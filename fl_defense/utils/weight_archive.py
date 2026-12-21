@@ -100,10 +100,11 @@ def save_weights(path, weights):
 class WeightArchive:
     """Server-side writer. Holds only one round baseline, not all clients' arrays."""
 
-    def __init__(self, run_dir, num_clients, model=None):
+    def __init__(self, run_dir, num_clients, model=None, trusted_head_count=1):
         self.run_dir = Path(run_dir) / "models"
         self.run_dir.mkdir(exist_ok=False)
         self.num_clients = num_clients
+        self.trusted_head_count = trusted_head_count
         self.round = None
         self.baseline = None
         self.trainable_indices = None
@@ -149,7 +150,7 @@ class WeightArchive:
             save_weights(self.run_dir / filename, weights)
             shift = weight_shift(weights, self.baseline, self.trainable_indices)
             manifest["clients"].append({"client_id": cid, "partition_id": partition,
-                                        "role": client_role(partition), "node_id": node_id,
+                                        "role": client_role(partition, self.trusted_head_count), "node_id": node_id,
                                         "num_examples": message.content[metric_key]["num-examples"],
                                         "weights": filename, "shift": shift})
             del weights

@@ -41,6 +41,7 @@ def main():
     args = parser.parse_args()
 
     from fl_defense.attacks.config import AttackConfig, assign_attacks
+    from fl_defense.data.client_identity import trusted_ids_from_config
 
     baseline = json.loads((project / "run_config.json").read_text(encoding="utf-8"))
     cases = {}
@@ -58,15 +59,17 @@ def main():
         try:
             training = prepare_run_config(config, project)["training"]
             population = training["num-clients"]
+            trusted = trusted_ids_from_config(training)
             assignments, _ = assign_attacks(
                 population, AttackConfig.from_config(training),
-                training.get("clustering-head-client", "client_0"),
+                training.get("clustering-head-client", "client_0"), trusted,
             )
         except (ValueError, KeyError) as error:
             parser.error(f"{count} malicious clients: {error}")
         if len(assignments) != count:
             parser.error(f"Requested {count} malicious clients, but configuration assigns {len(assignments)}")
-        print(f"{count}/{population} malicious clients, {ROUNDS} rounds", flush=True)
+        print(f"{count}/{population} malicious clients, {len(trusted)} trusted heads, "
+              f"{population - len(trusted)} eligible, {ROUNDS} rounds", flush=True)
         cases[count] = config
 
     if args.dry_run:
