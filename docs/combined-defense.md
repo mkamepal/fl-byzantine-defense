@@ -223,7 +223,7 @@ clients and the trusted head. Failed, missing, or unsampled replies are excluded
 counts are not sample-weighted. The same client appears repeatedly across rounds.
 These reports measure component decisions within the combined-defense run, not
 four separate training experiments or CIFAR-10 image-classification predictions.
-Assignment ground truth is used only by the post-run exporter, never the defenses.
+The confusion reports and workbook use assignment ground truth for reporting only.
 Aborted or early-stopped runs do not produce a final confusion-matrix folder;
 their existing completed-round JSON/workbook records remain available. Runs with
 combined trust disabled do not fabricate the unavailable component scores and
@@ -236,6 +236,12 @@ filters, typed numeric/Boolean cells, and percentage display for fractional
 accuracies. The clustering sheet stores **all** PCA coordinates in a labeled JSON
 field. Configuration records effective settings, head, validation source, run,
 model, dataset, available seeds, attack configuration, and available code revision.
+**Fake client count** counts the fixed assignments saved in
+`attacks/assignment_and_poisoning.json` after population limits and head protection.
+**Assigned attack for client_N** shows `label_flip`, `backdoor`, `model_replacement`,
+or `None (clean)` for every configured client, including those absent from a round.
+Assignments include scheduled attacks even on inactive rounds. With attacks disabled,
+the count is zero and every client is clean.
 The Flower run ID is stored as text to preserve every digit of its 64-bit value
 and allow exact configuration checks when saving later rounds.
 Unavailable metadata is labeled as such. The workbook is a **snapshot**: editing
@@ -246,8 +252,18 @@ Compact structured results keyed by stable client ID are also written to
 effective settings. Round JSON and the Direction sheet record the effective
 direction reference, clipped cosine similarity, angle, threshold, vector norms,
 zero-vector flags, and score. The workbook labels the model reference as
-**Direction Vector Baseline**. The angle and cosine compare the client and head
-direction vectors, which both use that baseline. TensorBoard records the same measurements under
+**Direction Vector Baseline**. Columns E (cosine) and G (scoring angle) compare the
+client and head direction vectors, which both use that baseline. The head's
+self-angle in G is zero.
+
+Column F (`model_to_global_angle`) compares each submitted model, including the head,
+directly to the immutable global model at the start of the same round. For flattened
+trainable weights normalized to unit vectors `u = F(W_i) / ||F(W_i)||` and
+`v = F(W_t) / ||F(W_t)||`, the angle in degrees is
+`degrees(2 * atan2(||u - v||, ||u + v||))`. This diagnostic uses the same global
+reference in both scoring modes and has no effect on selection. If either model
+has zero trainable norm, Excel shows `unavailable`, JSON stores `null`, and
+TensorBoard skips that scalar. TensorBoard records available measurements under
 `detection/direction/`. Historical residual norms refer to the legacy mean-centered
 vectors. Existing workbooks retain their original headers and values.
 Existing clustering artifacts, rejected-client archives, and

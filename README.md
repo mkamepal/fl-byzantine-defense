@@ -556,7 +556,11 @@ each full client model on the same clean `client_0` holdout.
 After each completed round's aggregation and evaluation, the server automatically
 saves `results/tensorboard/run_.../defense_scores.xlsx` and compact
 `defense/round_NNN.json` records. The workbook contains Scores, Direction, Magnitude,
-Validation, Clustering, and Configuration sheets. Atomic saves preserve earlier
+Validation, Clustering, and Configuration sheets. In Direction, column F shows the
+angle between the round-start global weights and each client's submitted weights,
+including the head. Column G shows the angle used for scoring against the head.
+Configuration lists the effective fake client count and the assigned attack
+or clean status for every client. Atomic saves preserve earlier
 rounds on later failure. Editing workbook configuration does not recalculate scores.
 No separate export command is required. Baseline and clustering-only modes retain
 their previous output policy without inventing missing scores. See

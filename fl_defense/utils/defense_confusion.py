@@ -1,9 +1,10 @@
-"""Post-run detection reports; attack ground truth never enters defense inputs."""
+"""Detection reports and fixed attack assignments for server-side reporting."""
 
 import json
 import logging
 from pathlib import Path
 
+from fl_defense.attacks.config import ATTACK_NAMES
 from fl_defense.detection.parameters import client_number
 from fl_defense.utils.weight_archive import _publish, save_json
 
@@ -24,16 +25,35 @@ def _metrics(matrix):
             "malicious_f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None}
 
 
-def build_reports(completed_rounds, assignments, num_clients):
-    """Pool actual client-round observations, including rejected clients and head."""
+def _validate_assignments(assignments, num_clients):
     if type(num_clients) is not int or num_clients < 1:
         raise ValueError("Confusion matrices require a positive client population")
     known = {f"client_{i}" for i in range(num_clients)}
     if not isinstance(assignments, dict) or not set(assignments) <= known:
         raise ValueError("Attack assignments contain unknown client IDs")
-    if any(attack not in ("label_flip", "backdoor", "model_replacement")
-           for attack in assignments.values()):
+    if any(attack not in ATTACK_NAMES for attack in assignments.values()):
         raise ValueError("Unknown attack assignment")
+    return known
+
+
+def load_run_assignments(run_dir, config):
+    """Read the server's actual assignments, including clients absent from a round."""
+    if not config.get("attacks-enabled", False):
+        return {}
+    source = Path(run_dir) / "attacks" / "assignment_and_poisoning.json"
+    summary = json.loads(source.read_text(encoding="utf-8"))
+    if summary["total_clients"] != config["num-clients"]:
+        raise ValueError("Attack assignment population differs from this run")
+    assignments = summary["assignments"]
+    _validate_assignments(assignments, config["num-clients"])
+    if summary.get("effective_num_malicious", len(assignments)) != len(assignments):
+        raise ValueError("Effective malicious count differs from saved assignments")
+    return assignments
+
+
+def build_reports(completed_rounds, assignments, num_clients):
+    """Pool actual client-round observations, including rejected clients and head."""
+    known = _validate_assignments(assignments, num_clients)
     if not completed_rounds:
         raise ValueError("No completed defense rounds for confusion matrices")
     reports = {name: {"defense": name, "per_round": {}, "decisions": []} for name in DEFENSES}
@@ -97,15 +117,10 @@ def save_defense_confusion(logger, completed_rounds, num_rounds):
         return None
     run_dir = Path(logger.run_dir)
     config = logger.config["run_config"]
-    source = run_dir / "attacks" / "assignment_and_poisoning.json"
+    assignments = load_run_assignments(run_dir, config)
     if config.get("attacks-enabled", False):
-        summary = json.loads(source.read_text(encoding="utf-8"))
-        if summary["total_clients"] != config["num-clients"]:
-            raise ValueError("Attack assignment population differs from this run")
-        assignments = summary["assignments"]
         ground_truth_source = "attacks/assignment_and_poisoning.json"
     else:
-        assignments = {}
         ground_truth_source = "config.json: attacks-enabled=false (all clients benign)"
     reports = build_reports(completed_rounds, assignments, config["num-clients"])
     metadata = {

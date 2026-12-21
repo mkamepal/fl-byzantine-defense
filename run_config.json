@@ -6,7 +6,7 @@
   },
   "training": {
     "dataset-dir": "/home/ren-admin/Desktop/fl-byzantine-defense/datasets",
-    "num-server-rounds": 1,
+    "num-server-rounds": 3,
     "local-epochs": 2,
     "batch-size": 32,
     "learning-rate": 0.001,
@@ -15,7 +15,7 @@
     "save-model": false,
     "save-client-weights": true,
     "attacks-enabled": true,
-    "attacks-num-malicious": 7,
+    "attacks-num-malicious": 0,
     "attacks-max-fake-ratio": 0.7,
     "attacks-enabled-types": "[\"label_flip\",\"backdoor\",\"model_replacement\"]",
     "attacks-distribution": "{\"label_flip\":0.4,\"backdoor\":0.3,\"model_replacement\":0.3}",

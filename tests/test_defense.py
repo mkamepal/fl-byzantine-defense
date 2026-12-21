@@ -16,7 +16,7 @@ from fl_defense.detection.magnitude import measure_magnitude
 from fl_defense.detection.parameters import Parameter, model_schema, schema_json
 from fl_defense.detection.trust_score import combine_scores
 from fl_defense.detection.validation import TrustedEvaluator, score_validation
-from fl_defense.detection.vectors import model_vectors
+from fl_defense.detection.vectors import model_vectors, model_vectors_with_angles
 from test_clustering import SCHEMA, baseline
 
 
@@ -84,6 +84,20 @@ class DefenseMeasurementTests(unittest.TestCase):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 model_vectors(broken, defense.reference, SCHEMA)
 
+    def test_model_angles_use_trainable_weights_and_handle_zero_models(self):
+        schema = (Parameter("kernel", (2,), True), Parameter("buffer", (1,), False))
+        def weights(pair):
+            return [np.array(pair, np.float32), np.array([9999], np.float32)]
+
+        clients = {cid: (weights(pair), schema_json(schema)) for cid, pair in
+                   (("client_0", [1, 1]), ("client_2", [-1, 0]), ("client_10", [0, 0]))}
+        _, _, angles = model_vectors_with_angles(clients, weights([1, 0]), schema)
+        self.assertAlmostEqual(angles["client_0"], 45.)
+        self.assertAlmostEqual(angles["client_2"], 180.)
+        self.assertIsNone(angles["client_10"])
+        _, _, angles = model_vectors_with_angles(clients, weights([0, 0]), schema)
+        self.assertTrue(all(angle is None for angle in angles.values()))
+
     def test_direction_round_start_and_legacy_references(self):
         schema = (Parameter("dense/kernel", (2,), True),)
         reference = [np.array([1, 1], dtype=np.float32)]
@@ -111,6 +125,8 @@ class DefenseMeasurementTests(unittest.TestCase):
         for cid, value in current.items():
             self.assertAlmostEqual(value["direction"]["angle"], 0., delta=0.0001)
             self.assertEqual(value["direction"]["score"], 1)
+            self.assertAlmostEqual(value["direction"]["model_to_global_angle"], 0.)
+            self.assertAlmostEqual(legacy[cid]["direction"]["model_to_global_angle"], 0.)
             for component in ("magnitude", "clustering", "validation"):
                 self.assertEqual(value[component], legacy[cid][component])
             self.assertEqual(value["trust_score"] - legacy[cid]["trust_score"],

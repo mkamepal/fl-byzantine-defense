@@ -5,7 +5,7 @@ from .direction import measure_direction
 from .magnitude import measure_magnitude
 from .trust_score import combine_scores
 from .validation import score_validation
-from .vectors import model_vectors
+from .vectors import model_vectors_with_angles
 
 
 class CombinedDefense:
@@ -19,9 +19,11 @@ class CombinedDefense:
             raise ValueError("Clustering and model client IDs are misaligned")
         head = clustering.effective_config["head_client"]
         cfg = self.config
-        residuals, updates = model_vectors(clients, reference, schema)
+        residuals, updates, model_angles = model_vectors_with_angles(clients, reference, schema)
         direction_vectors = residuals if cfg.direction_reference == ALL_CLIENT_MEAN else updates
         direction = measure_direction(direction_vectors, head, cfg.direction_threshold_degrees, cfg.direction_epsilon)
+        for cid in ids:
+            direction[cid]["model_to_global_angle"] = model_angles[cid]
         magnitude = measure_magnitude(updates, head, cfg.magnitude_threshold,
                                       cfg.magnitude_boundary_rtol, cfg.magnitude_boundary_atol)
         validation = score_validation(self.evaluator.evaluate(clients, head), head,

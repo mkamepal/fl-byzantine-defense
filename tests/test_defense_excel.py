@@ -1,6 +1,7 @@
 """Export fidelity, typed cells, alignment, history and atomic failure behavior."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,11 +14,13 @@ from fl_defense.detection.direction import measure_direction
 from fl_defense.detection.magnitude import measure_magnitude
 from fl_defense.detection.trust_score import combine_scores
 from fl_defense.detection.validation import score_validation
-from fl_defense.utils.defense_excel import COLUMNS, DefenseExcel, headers, round_tables
+from fl_defense.utils.defense_excel import COLUMNS, DefenseExcel, attack_metadata, headers, round_tables
 
 
 def example_round(rnd=1):
     direction = measure_direction({"client_0": [1, 0], "client_10": [-1, 0], "client_2": [0, 0]})
+    for cid, angle in {"client_0": 45., "client_10": 45., "client_2": 0.}.items():
+        direction[cid]["model_to_global_angle"] = angle
     magnitude = measure_magnitude({"client_0": [4], "client_10": [9], "client_2": [3]})
     validation = score_validation({cid: {"accuracy": acc, "loss": .35, "example_count": 100}
                                    for cid, acc in (("client_0", .9), ("client_10", .8), ("client_2", .84))})
@@ -34,6 +37,38 @@ def example_round(rnd=1):
 
 
 class DefenseExcelTests(unittest.TestCase):
+    def test_configuration_reports_effective_assignments_for_all_clients(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = {"num-clients": 11, "attacks-enabled": True, "attacks-num-malicious": 9}
+            manifest = Path(folder) / "attacks" / "assignment_and_poisoning.json"
+            manifest.parent.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                attack_metadata(folder, config)
+            assignments = {"client_10": "backdoor", "client_2": "label_flip", "client_4": "model_replacement"}
+            summary = {"total_clients": 11, "assignments": assignments, "effective_num_malicious": 3}
+            manifest.write_text(json.dumps(summary))
+            writer = DefenseExcel(folder, attack_metadata(folder, config))
+            writer.save({1: example_round()})
+            book = load_workbook(writer.path, read_only=True)
+            try:
+                settings = dict(list(book["Configuration"].values)[1:])
+                self.assertEqual(settings["Fake client count"], 3)
+                self.assertEqual(settings["Assigned attack for client_0"], "None (clean)")
+                for cid, attack in assignments.items():
+                    self.assertEqual(settings[f"Assigned attack for {cid}"], attack)
+            finally:
+                book.close()
+            manifest.write_text(json.dumps({**summary, "effective_num_malicious": 4}))
+            with self.assertRaisesRegex(ValueError, "count"):
+                attack_metadata(folder, config)
+            config["attacks-enabled"] = False
+            self.assertEqual(attack_metadata(folder, config)["Fake client count"], 0)
+
+    def test_undefined_model_angle_is_visibly_unavailable(self):
+        record = example_round()
+        record["clients"]["client_0"]["direction"]["model_to_global_angle"] = None
+        self.assertEqual(round_tables(record)["Direction"][1, "client_0"][5], "unavailable")
+
     def test_numeric_run_ids_remain_exact_across_rounds(self):
         for run_id in (99, 17619004868423387106, 2**64 - 1):
             with self.subTest(run_id=run_id), tempfile.TemporaryDirectory() as folder:
@@ -91,7 +126,11 @@ class DefenseExcelTests(unittest.TestCase):
             self.assertEqual(direction["D1"].value, "Direction Vector Baseline")
             self.assertEqual(direction["D2"].value, "round_start_global_model")
             self.assertEqual(direction["E1"].value, "Cosine Similarity to Head Direction Vector")
-            self.assertEqual(direction["F1"].value, "Angle Between Client and Head Direction Vectors (degrees)")
+            self.assertEqual(direction["F1"].value,
+                             "Angle Between Round-Start Global Weights and Submitted Client Weights (degrees)")
+            self.assertEqual(direction["G1"].value, "Scoring Angle to Head Direction Vector (degrees)")
+            self.assertEqual(direction["F2"].value, 45)
+            self.assertEqual(direction["G2"].value, 0)
             self.assertEqual(book["Scores"]["A2"].data_type, "n")
             self.assertEqual(book["Scores"]["G2"].data_type, "n")
             self.assertEqual(book["Scores"]["H2"].data_type, "b")

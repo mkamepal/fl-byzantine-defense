@@ -207,7 +207,12 @@ class CombinedIntegrationTests(unittest.TestCase):
                 self.assertEqual(report["overall"]["matrix"], [[6 - rejected, rejected], [0, 0]])
             book = load_workbook(path)
             try:
-                self.assertEqual(dict(list(book["Configuration"].values)[1:])["Run ID"], str(run_id))
+                settings = dict(list(book["Configuration"].values)[1:])
+                self.assertEqual(settings["Run ID"], str(run_id))
+                self.assertEqual(settings["Fake client count"], 0)
+                self.assertEqual(settings["Assigned attack for client_0"], "None (clean)")
+                exported_angles = {(row[0], row[1]): row[5] for row in book["Direction"].iter_rows(
+                    min_row=2, values_only=True)}
                 for sheet in COLUMNS:
                     rows = list(book[sheet].values)[1:]
                     self.assertEqual(len(rows), 6)
@@ -235,6 +240,16 @@ class CombinedIntegrationTests(unittest.TestCase):
                         for i, parameter in enumerate(grid.schema) if parameter.trainable
                     ])
                     self.assertAlmostEqual(record["direction"]["vector_norm"], np.linalg.norm(delta))
+                    start = np.concatenate([grid.before[rnd][i].astype(np.float64).ravel()
+                                            for i, p in enumerate(grid.schema) if p.trainable])
+                    trained = start + delta
+                    cosine = (trained @ start) / (np.linalg.norm(trained) * np.linalg.norm(start))
+                    expected_angle = np.degrees(np.arccos(cosine))
+                    self.assertAlmostEqual(record["direction"]["model_to_global_angle"], expected_angle)
+                    self.assertAlmostEqual(exported_angles[rnd, cid], expected_angle)
+                    if cid == "client_0":
+                        self.assertGreater(record["direction"]["model_to_global_angle"], 0.)
+                        self.assertEqual(record["direction"]["angle"], 0.)
                     self.assertEqual(record["trust_score"], sum(record[n]["score"] for n in
                                      ("clustering", "direction", "magnitude", "validation")) * .25)
                     self.assertEqual(record["selected"], record["trust_score"] >= .5)

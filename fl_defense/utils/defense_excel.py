@@ -18,6 +18,7 @@ from openpyxl.utils import get_column_letter
 
 from fl_defense.detection.defense_config import DIRECTION_REFERENCES, ROUND_START_GLOBAL
 from fl_defense.detection.parameters import client_number
+from fl_defense.utils.defense_confusion import load_run_assignments
 
 
 # Header -> path in the canonical client result. Round/client/head are added by
@@ -28,7 +29,9 @@ COLUMNS = {
                ("Trust Score", "trust_score"), ("Selected", "selected")],
     "Direction": [("Head Client ID", "head_client"), ("Direction Vector Baseline", "direction_reference"),
                   ("Cosine Similarity to Head Direction Vector", "direction.cosine_similarity"),
-                  ("Angle Between Client and Head Direction Vectors (degrees)", "direction.angle"),
+                  ("Angle Between Round-Start Global Weights and Submitted Client Weights (degrees)",
+                   "direction.model_to_global_angle"),
+                  ("Scoring Angle to Head Direction Vector (degrees)", "direction.angle"),
                   ("Direction Threshold (degrees)", "direction.threshold_degrees"),
                   ("Client Direction Vector L2 Norm", "direction.vector_norm"),
                   ("Head Direction Vector L2 Norm", "direction.head_vector_norm"),
@@ -49,6 +52,16 @@ COLUMNS = {
 }
 
 
+def attack_metadata(run_dir, config):
+    """Configuration rows describe fixed assignments across the whole population."""
+    assignments = load_run_assignments(run_dir, config)
+    rows = {"Fake client count": len(assignments)}
+    for partition in range(config["num-clients"]):
+        cid = f"client_{partition}"
+        rows[f"Assigned attack for {cid}"] = assignments.get(cid, "None (clean)")
+    return rows
+
+
 def headers(sheet):
     return ["Round", "Client ID"] + [name for name, _ in COLUMNS[sheet]]
 
@@ -64,12 +77,14 @@ def _validate_row(sheet, row):
     if len(row) != len(headers(sheet)) or type(row[0]) is not int or row[0] < 1:
         raise ValueError("Invalid completed-round row")
     client_number(row[1])
-    for (header, _), value in zip(COLUMNS[sheet], row[2:], strict=True):
+    for (header, path), value in zip(COLUMNS[sheet], row[2:], strict=True):
         if header == "Head Client ID":
             client_number(value)
         elif header == "Direction Vector Baseline":
             if value not in DIRECTION_REFERENCES:
                 raise ValueError(f"Unsupported direction reference {value!r}")
+        elif path == "direction.model_to_global_angle" and value == "unavailable":
+            continue
         elif header == "PCA Coordinates (JSON)":
             coords = json.loads(value)
             if not isinstance(coords, list) or not coords or any(
@@ -146,7 +161,9 @@ def round_tables(result):
             values = []
             for _, path in columns:
                 value = _value(record, path)
-                if path == "clustering.pca_coordinates":
+                if path == "direction.model_to_global_angle" and value is None:
+                    value = "unavailable"
+                elif path == "clustering.pca_coordinates":
                     value = json.dumps(value, allow_nan=False)
                 values.append(value)
             tables[sheet][rnd, cid] = (rnd, cid, *values)
@@ -230,7 +247,9 @@ class DefenseExcel:
             sheet.row_dimensions[1].height = 52
             sheet.column_dimensions["D"].width = 34
             sheet.column_dimensions["E"].width = 34
-            sheet.column_dimensions["F"].width = 36
+            sheet.column_dimensions["F"].width = 42
+            sheet["F1"].fill = PatternFill("solid", fgColor="00665B")
+            sheet.column_dimensions["G"].width = 32
         if sheet.title == "Clustering":
             sheet.column_dimensions["E"].width = 52
             for row in sheet.iter_rows(min_row=2):

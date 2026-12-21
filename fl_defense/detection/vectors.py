@@ -25,7 +25,12 @@ def model_vectors(clients, reference, schema):
     flattening trainable tensors before taking this unweighted mean; buffers
     never enter either measurement. Clustering retains its existing float32 path.
     """
-    validate_weights(reference, schema)
+    residuals, updates, _ = model_vectors_with_angles(clients, reference, schema)
+    return residuals, updates
+
+
+def model_vectors_with_angles(clients, reference, schema):
+    """Also compare each submitted model directly with this round's starting weights."""
     expected = schema_json(schema)
 
     def flatten(weights):
@@ -37,19 +42,29 @@ def model_vectors(clients, reference, schema):
         return np.concatenate(pieces)
 
     baseline = flatten(reference)
+    baseline_norm = np.linalg.norm(baseline)
+    global_unit = baseline / baseline_norm if baseline_norm else None
     ids = sorted(clients, key=client_number)
     if not ids:
         raise ValueError("No participating client models")
-    full = []
-    for cid in ids:
+    matrix = np.empty((len(ids), baseline.size), dtype=np.float64)
+    angles = {}
+    for i, cid in enumerate(ids):
         weights, received = clients[cid]
         if received != expected:
             raise ValueError(f"Parameter names/order/schema mismatch for {cid}")
-        full.append(flatten(weights))
-    matrix = np.stack(full)
+        matrix[i] = flatten(weights)
+        norm = np.linalg.norm(matrix[i])
+        if global_unit is None or norm == 0:
+            angles[cid] = None  # A zero model has no geometric direction.
+        else:
+            # The half-angle identity retains precision for nearly aligned models.
+            unit = matrix[i] / norm
+            angle = 2 * np.arctan2(np.linalg.norm(unit - global_unit), np.linalg.norm(unit + global_unit))
+            angles[cid] = float(np.degrees(angle))
     mean = np.mean(matrix, axis=0, dtype=np.float64)
     residuals, updates = matrix - mean, matrix - baseline
     if not np.isfinite(residuals).all() or not np.isfinite(updates).all():
         raise ValueError("Non-finite model differences")
     return ({cid: residuals[i] for i, cid in enumerate(ids)},
-            {cid: updates[i] for i, cid in enumerate(ids)})
+            {cid: updates[i] for i, cid in enumerate(ids)}, angles)

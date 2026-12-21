@@ -30,7 +30,7 @@ class LoggedFedAvg(FedAvg):
         if combined_defense is not None:
             if clustering_defense is None:
                 raise ValueError("Combined trust requires an operational clustering defense")
-            from fl_defense.utils.defense_excel import DefenseExcel
+            from fl_defense.utils.defense_excel import DefenseExcel, attack_metadata
             from fl_defense.attacks.config import AttackConfig
             logging.getLogger("flwr").info("Direction reference: %s", combined_defense.config.direction_reference)
             self.defense_excel = DefenseExcel(logger.run_dir, {
@@ -40,6 +40,7 @@ class LoggedFedAvg(FedAvg):
                 "Seed (partition)": logger.config["partition_seed"],
                 "Model random seed": logger.config["model_random_seed"],
                 "Trusted head ID": clustering_defense.config.head_client,
+                **attack_metadata(logger.run_dir, logger.config["run_config"]),
                 "Validation-data source": combined_defense.evaluator.source,
                 **combined_defense.config.effective(),
                 "Clustering settings": clustering_defense.config.effective(),
@@ -74,7 +75,7 @@ class LoggedFedAvg(FedAvg):
                 for cid, client in record["clients"].items():
                     self.logger.client_event(cid, "detection/direction", server_round, {
                         key: int(value) if isinstance(value, bool) else value
-                        for key, value in client["direction"].items()
+                        for key, value in client["direction"].items() if value is not None
                     })
                 self._pending_defense = None
             return metrics
