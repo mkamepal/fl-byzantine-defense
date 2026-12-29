@@ -265,9 +265,12 @@ five attack scenarios with `python run_malicious_sweep.py --dry-run`.
 
 Multiple heads require `fraction-train=1.0`. The server checks every trusted
 training response before aggregation and stops on missing, duplicate or invalid
-trusted replies. Phase 1 keeps a single scoring reference (default `client_0`)
-and the clean `client_0` validation holdout. All additional heads go through
-ordinary scoring and selection, including possible rejection.
+trusted replies. With `training.direction-measurement-mode=multi_head_median`,
+each client gets the median of its update angles to the trusted heads, excluding
+itself. This requires at least two trusted heads and the round-start global
+reference. The default `single_head` omits these diagnostics. Both modes use
+one scoring reference (default `client_0`) and the clean `client_0` validation
+holdout. Additional heads go through ordinary selection and may be rejected.
 
 Before the first training round, the server prints every configured client's actual counts
 for each CIFAR-10 class and saves `partition_summary.csv` inside the experiment's
@@ -528,7 +531,7 @@ Client and round counts can vary between experiments without code edits:
 ```bash
 python run.py --clients 15 --rounds 20
 python run.py --clients 5 --trusted-head-count 3 --rounds 3
-python run.py --clients 2 --trusted-head-count 1 --rounds 2 --pca-components 1
+python run.py --config experiments/iid/direction_zero_malicious.json --clients 2 --rounds 2 --pca-components 1
 ```
 
 These override the population, trusted head count and rounds for
@@ -565,18 +568,21 @@ Keep `fraction-train=1.0` to request the trusted client every round. A missing h
 invalid input, insufficient clients, or identical normalized updates aborts the
 experiment; there is no accept-all fallback. Direction, magnitude, and clustering use updates
 relative to the immutable round-start global model. Set `training.direction-reference`
-to `unweighted_all_client_mean` to reproduce legacy direction scoring. Trusted validation evaluates
+to `unweighted_all_client_mean` with `single_head` to reproduce legacy direction scoring. Trusted validation evaluates
 each full client model on the same clean `client_0` holdout.
 
 After each completed round's aggregation and evaluation, the server automatically
 saves `results/tensorboard/run_.../defense_scores.xlsx` and compact
 `defense/round_NNN.json` records. The workbook contains Scores, Direction, Magnitude,
-Validation, Clustering, and Configuration sheets. In Direction, column F shows the
-angle between the round-start global weights and each client's submitted weights,
-including the head. Column G shows the angle used for scoring against the head.
-Each per-client sheet ends with `Client Role`. Configuration lists the trusted IDs,
-population counts, primary reference, effective fake client count and the assigned attack
-or clean status for every client. Atomic saves preserve earlier
+Validation, Clustering, and Configuration sheets. In multi-head mode, read
+**Median Angle** in Direction for the new measurement. **Model-to-Global Angle**
+compares the submitted and initial weights directly. **Legacy Scoring Angle**
+still determines the direction score. **Trusted Pairs** and **Direction Summary**
+show unique comparisons and group statistics. TensorBoard and
+`defense/round_NNN_direction.png` show the angle matrix on a fixed 0–180° scale.
+All client sheets include role, simulated ground truth and assigned attack.
+Configuration lists the assignments and counts for the whole population.
+Atomic saves preserve earlier
 rounds on later failure. Editing workbook configuration does not recalculate scores.
 No separate export command is required. Baseline and clustering-only modes retain
 their previous output policy without inventing missing scores. See

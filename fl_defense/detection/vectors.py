@@ -29,7 +29,7 @@ def model_vectors(clients, reference, schema):
     return residuals, updates
 
 
-def model_vectors_with_angles(clients, reference, schema):
+def model_vectors_with_angles(clients, reference, schema, *, include_residuals=True):
     """Also compare each submitted model directly with this round's starting weights."""
     expected = schema_json(schema)
 
@@ -62,9 +62,14 @@ def model_vectors_with_angles(clients, reference, schema):
             unit = matrix[i] / norm
             angle = 2 * np.arctan2(np.linalg.norm(unit - global_unit), np.linalg.norm(unit + global_unit))
             angles[cid] = float(np.degrees(angle))
-    mean = np.mean(matrix, axis=0, dtype=np.float64)
-    residuals, updates = matrix - mean, matrix - baseline
-    if not np.isfinite(residuals).all() or not np.isfinite(updates).all():
+    residuals = {}
+    if include_residuals:
+        centered = matrix - np.mean(matrix, axis=0, dtype=np.float64)
+        if not np.isfinite(centered).all():
+            raise ValueError("Non-finite model residuals")
+        residuals = dict(zip(ids, centered, strict=True))
+    # This private buffer owns the flattened copies, never the received weights.
+    matrix -= baseline
+    if not np.isfinite(matrix).all():
         raise ValueError("Non-finite model differences")
-    return ({cid: residuals[i] for i, cid in enumerate(ids)},
-            {cid: updates[i] for i, cid in enumerate(ids)}, angles)
+    return residuals, dict(zip(ids, matrix, strict=True)), angles

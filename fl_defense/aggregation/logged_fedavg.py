@@ -9,6 +9,9 @@ from fl_defense.data.client_identity import client_id, client_role, trusted_ids_
 from fl_defense.aggregation.trusted_participation import verify_trusted_participation
 from fl_defense.detection.clustering_output import persist_clustering
 from fl_defense.utils.weight_archive import save_json
+from fl_defense.utils.direction_reporting import (
+    classify_clients, complete_direction_report, log_multi_head_direction, reporting_metadata,
+)
 from fl_defense.attacks.evaluation import log_backdoor_evaluation
 from fl_defense.attacks.model_replacement import log_round_diagnostics
 
@@ -37,9 +40,12 @@ class LoggedFedAvg(FedAvg):
         if combined_defense is not None:
             if clustering_defense is None:
                 raise ValueError("Combined trust requires an operational clustering defense")
-            from fl_defense.utils.defense_excel import DefenseExcel, attack_metadata
+            from fl_defense.utils.defense_excel import DefenseExcel
             from fl_defense.attacks.config import AttackConfig
-            logging.getLogger("flwr").info("Direction reference: %s", combined_defense.config.direction_reference)
+            logging.getLogger("flwr").info("Direction reference: %s, measurement mode: %s",
+                                           combined_defense.config.direction_reference,
+                                           combined_defense.config.direction_measurement_mode)
+            self.reporting_classes = classify_clients(logger.run_dir, config)
             self.defense_excel = DefenseExcel(logger.run_dir, {
                 "Run ID": logger.config["flower_run_id"],
                 "Experiment ID": logger.experiment_id,
@@ -53,7 +59,7 @@ class LoggedFedAvg(FedAvg):
                 "Regular Client Count": num_clients - len(self.trusted_ids),
                 "Attack Eligible Client Count": num_clients - len(self.trusted_ids),
                 "Primary Reference Client": clustering_defense.config.head_client,
-                **attack_metadata(logger.run_dir, logger.config["run_config"]),
+                **reporting_metadata(config, self.reporting_classes),
                 "Validation-data source": combined_defense.evaluator.source,
                 **combined_defense.config.effective(),
                 "Clustering settings": clustering_defense.config.effective(),
@@ -79,11 +85,14 @@ class LoggedFedAvg(FedAvg):
                 if self._pending_defense is None or self._pending_defense["round"] != server_round:
                     raise ValueError("Missing defense results for completed round")
                 record = self._pending_defense
+                complete_direction_report(record, self.reporting_classes)
                 self.completed_defense_rounds[server_round] = record
                 directory = self.logger.run_dir / "defense"
                 directory.mkdir(exist_ok=True)
                 save_json(directory / f"round_{server_round:03d}.json", record)
                 self.defense_excel.save(self.completed_defense_rounds)
+                if "direction_summary" in record:
+                    log_multi_head_direction(self.logger, record)
                 self.logger.text("detection/direction/reference", record["direction_reference"], server_round)
                 for cid, client in record["clients"].items():
                     self.logger.client_event(cid, "detection/direction", server_round, {
@@ -252,9 +261,8 @@ class LoggedFedAvg(FedAvg):
             result, artifacts = defense.analyze(server_round, clients)
             persist_clustering(self.logger, result, artifacts)
             if self.combined_defense is not None:
-                record = self.combined_defense.analyze(clients, result, defense.reference, defense.schema)
-                record["trusted_head_count"] = len(self.trusted_ids)
-                record["trusted_client_ids"] = list(self.trusted_ids)
+                record = self.combined_defense.analyze(clients, result, defense.reference, defense.schema,
+                                                       trusted_client_ids=self.trusted_ids)
                 selected = [cid for cid, value in record["clients"].items() if value["selected"]]
                 for cid, value in record["clients"].items():
                     self.logger.client_event(cid, "detection/trust", server_round, {

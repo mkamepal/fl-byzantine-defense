@@ -7,6 +7,8 @@ import math
 ROUND_START_GLOBAL = "round_start_global_model"
 ALL_CLIENT_MEAN = "unweighted_all_client_mean"
 DIRECTION_REFERENCES = (ROUND_START_GLOBAL, ALL_CLIENT_MEAN)
+SINGLE_HEAD = "single_head"
+MULTI_HEAD = "multi_head_median"
 
 
 def finite_range(name, value, lower, upper):
@@ -29,6 +31,7 @@ class DefenseConfig:
     trust_weight_direction: float = 0.25
     trust_weight_magnitude: float = 0.25
     trust_weight_validation: float = 0.25
+    direction_measurement_mode: str = SINGLE_HEAD
 
     def __post_init__(self):
         finite_range("direction_threshold_degrees", self.direction_threshold_degrees, 0, 180)
@@ -42,6 +45,10 @@ class DefenseConfig:
         if self.direction_reference not in DIRECTION_REFERENCES:
             raise ValueError(f"Unsupported direction reference {self.direction_reference!r}; "
                              f"expected one of {DIRECTION_REFERENCES}")
+        if self.direction_measurement_mode not in (SINGLE_HEAD, MULTI_HEAD):
+            raise ValueError("direction-measurement-mode must be single_head or multi_head_median")
+        if self.direction_measurement_mode == MULTI_HEAD and self.direction_reference != ROUND_START_GLOBAL:
+            raise ValueError("multi_head_median requires direction-reference=round_start_global_model")
         if self.magnitude_reference != "round_start_global_model":
             raise ValueError("Magnitude requires the round_start_global_model reference")
         validate_trust_weights(self.weights)

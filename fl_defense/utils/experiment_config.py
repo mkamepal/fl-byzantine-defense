@@ -5,7 +5,7 @@ import math
 from fl_defense.detection.clustering import ClusteringConfig
 from fl_defense.data.client_identity import trusted_ids_from_config
 from fl_defense.attacks.config import AttackConfig, assign_attacks
-from fl_defense.detection.defense_config import DefenseConfig
+from fl_defense.detection.defense_config import DefenseConfig, MULTI_HEAD
 
 
 def validate_experiment_config(config):
@@ -22,7 +22,12 @@ def validate_experiment_config(config):
             raise ValueError(f"{key}={reference!r} is outside the trusted client group {trusted}")
     if type(config.get("trust-enabled", True)) is not bool:
         raise ValueError("trust-enabled must be a boolean")
-    DefenseConfig.from_config(config)
+    defense_config = DefenseConfig.from_config(config)
+    if defense_config.direction_measurement_mode == MULTI_HEAD:
+        if len(trusted) < 2:
+            raise ValueError("multi_head_median requires at least two trusted heads (trusted-head-count >= 2)")
+        if not config.get("clustering-enabled", False) or not config.get("trust-enabled", True):
+            raise ValueError("multi_head_median requires clustering-enabled and trust-enabled for combined reporting")
     attacks = AttackConfig.from_config(config)
     if attacks.enabled and "model_replacement" in attacks.enabled_types:
         if attacks.replacement_start_round > config["num-server-rounds"]:

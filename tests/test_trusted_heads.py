@@ -27,6 +27,7 @@ from fl_defense.data.client_identity import (
 from fl_defense.data.partition_summary import prepare_partition_summary
 from fl_defense.detection.clustering import ClusteringConfig, ClusteringDefense
 from fl_defense.detection.combined import CombinedDefense
+from fl_defense.detection.defense_config import DefenseConfig
 from fl_defense.detection.parameters import model_schema
 from fl_defense.detection.validation import TrustedEvaluator
 from fl_defense.utils.defense_excel import COLUMNS
@@ -176,6 +177,43 @@ class ParticipationTests(unittest.TestCase):
                 aggregate.assert_not_called()
                 self.assertIsNone(archive.baseline)
                 self.assertFalse(list(archive.run_dir.glob("*_client_*.npz")))
+
+    def test_multi_head_diagnostics_preserve_fedavg_and_log_completed_rounds(self):
+        model = tiny_model()
+        evaluator = TrustedEvaluator(model, np.array([[1, 0], [-1, 0]], np.float32),
+                                     np.array([0, 1]), 2, "synthetic")
+        aggregated = []
+        for mode in ("single_head", "multi_head_median"):
+            config = {"num-clients": 6, "trusted-head-count": 3, "num-server-rounds": 2,
+                      "clustering-enabled": True, "direction-measurement-mode": mode}
+            grid = ModelGrid(model, ids=range(6))
+            with tempfile.TemporaryDirectory() as root, ExperimentLogger(root, 99, config, model.name) as logger:
+                clustering = ClusteringDefense(model_schema(model), ClusteringConfig(n_components=2, min_cluster_size=2))
+                combined = CombinedDefense(evaluator, DefenseConfig.from_config(config))
+                strategy = LoggedFedAvg(logger, 6, clustering_defense=clustering, combined_defense=combined)
+                result = strategy.start(grid=grid, initial_arrays=ArrayRecord(model.get_weights()), num_rounds=2)
+                aggregated.append(result.arrays.to_numpy_ndarrays())
+                if mode == "single_head":
+                    continue
+                logger.flush()
+                reader = events(logger.run_dir)
+                tag = "detection/multi_head_direction"
+                self.assertEqual(len(reader.Tensors(f"{tag}/heatmap")), 2)
+                for group in ("trusted", "benign"):
+                    self.assertEqual(len(reader.Tensors(f"{tag}/groups/{group}/median_angle")), 2)
+                self.assertNotIn(f"{tag}/groups/fake/median_angle", reader.Tags()["tensors"])
+                for rnd in (1, 2):
+                    path = logger.run_dir / "defense" / f"round_{rnd:03d}"
+                    data = json.loads(path.with_suffix(".json").read_text())
+                    self.assertEqual(data, strategy.completed_defense_rounds[rnd])
+                    self.assertTrue(path.with_name(path.name + "_direction.png").read_bytes().startswith(b"\x89PNG"))
+                    row = data["clients"]["client_1"]["multi_head_direction"]
+                    self.assertIsNone(row["angles_to_trusted"]["client_1"])
+                    for key in ("mean_angle", "median_angle", "std_angle", "minimum_angle",
+                                "maximum_angle", "valid_comparisons"):
+                        self.assertEqual(len(reader.Tensors(f"{tag}/client_1/{key}")), 2)
+        for single, multi in zip(*aggregated, strict=True):
+            np.testing.assert_allclose(single, multi, atol=1e-7)
 
     def test_two_rounds_five_heads_roles_scores_and_archives(self):
         model = tiny_model()

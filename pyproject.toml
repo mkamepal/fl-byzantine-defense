@@ -81,6 +81,7 @@ trust-enabled = true
 direction-threshold-degrees = 90.0
 direction-epsilon = 1e-12
 direction-reference = "round_start_global_model"
+direction-measurement-mode = "single_head"
 magnitude-threshold = 0.25
 magnitude-boundary-rtol = 1e-5
 magnitude-boundary-atol = 1e-8

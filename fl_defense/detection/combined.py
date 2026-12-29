@@ -1,7 +1,8 @@
 """Four-component round analysis; original model replies remain aggregation inputs."""
 
-from .defense_config import ALL_CLIENT_MEAN, DefenseConfig
-from .direction import measure_direction
+from .defense_config import ALL_CLIENT_MEAN, MULTI_HEAD, DefenseConfig
+from .direction import measure_direction, measure_multi_head_direction, trusted_pairs
+from .parameters import client_number
 from .magnitude import measure_magnitude
 from .trust_score import combine_scores
 from .validation import score_validation
@@ -13,13 +14,20 @@ class CombinedDefense:
         self.evaluator = evaluator
         self.config = config or DefenseConfig()
 
-    def analyze(self, clients, clustering, reference, schema):
+    def analyze(self, clients, clustering, reference, schema, trusted_client_ids=None):
         ids = clustering.client_ids
         if set(ids) != set(clients) or len(ids) != len(clients):
             raise ValueError("Clustering and model client IDs are misaligned")
         head = clustering.effective_config["head_client"]
         cfg = self.config
-        residuals, updates, model_angles = model_vectors_with_angles(clients, reference, schema)
+        trusted = sorted(trusted_client_ids if trusted_client_ids is not None else [head], key=client_number)
+        if head not in trusted:
+            raise ValueError(f"Primary reference {head} is outside the trusted group")
+        residuals, updates, model_angles = model_vectors_with_angles(
+            clients, reference, schema, include_residuals=cfg.direction_reference == ALL_CLIENT_MEAN)
+        multi = None
+        if cfg.direction_measurement_mode == MULTI_HEAD:
+            multi = measure_multi_head_direction(updates, trusted, cfg.direction_epsilon)
         direction_vectors = residuals if cfg.direction_reference == ALL_CLIENT_MEAN else updates
         direction = measure_direction(direction_vectors, head, cfg.direction_threshold_degrees, cfg.direction_epsilon)
         for cid in ids:
@@ -41,8 +49,15 @@ class CombinedDefense:
                                 for name, values in components.items()}, cfg.weights, cfg.trust_threshold)
         if not any(v["selected"] for v in trust.values()):
             raise ValueError("Combined trust selected no clients; aggregation aborted")
-        return {"round": clustering.round_id, "head_client": head,
-                "direction_reference": cfg.direction_reference,
-                "validation_source": self.evaluator.source,
-                "clients": {cid: {**trust[cid], **{name: values[cid] for name, values in components.items()}}
-                            for cid in ids}}
+        record = {"round": clustering.round_id, "head_client": head,
+                  "trusted_head_count": len(trusted), "trusted_client_ids": trusted,
+                  "direction_measurement_mode": cfg.direction_measurement_mode,
+                  "direction_reference": cfg.direction_reference,
+                  "validation_source": self.evaluator.source,
+                  "clients": {cid: {**trust[cid], **{name: values[cid] for name, values in components.items()}}
+                              for cid in ids}}
+        if multi is not None:
+            record["trusted_pairs"] = trusted_pairs(multi, trusted)
+            for cid, measurement in multi.items():
+                record["clients"][cid]["multi_head_direction"] = measurement
+        return record

@@ -14,8 +14,8 @@ Install the dependencies in `pyproject.toml`, including `openpyxl`:
 python -m pip install -e .
 python run.py
 # Optional per-invocation overrides, without rewriting run_config.json:
-python run.py --clients 5 --rounds 2
-python run.py --clients 2 --rounds 2 --pca-components 1
+python run.py --clients 5 --trusted-head-count 3 --rounds 2
+python run.py --config experiments/iid/direction_zero_malicious.json --clients 2 --rounds 2 --pca-components 1
 ```
 
 `training.clustering-enabled=true` enables the defense. With `trust-enabled=true`
@@ -35,7 +35,8 @@ PCA dimension is silently changed. The shared head is `clustering-head-client`
 |---|---|---|
 | `trust-enabled` | `true` | Combined selection when clustering is enabled |
 | `direction-threshold-degrees` | `90.0` | Strict upper angle threshold, in `[0,180]` |
-| `direction-epsilon` | `1e-12` | Positive denominator epsilon |
+| `direction-epsilon` | `1e-12` | Legacy denominator epsilon and minimum exclusive update norm for multi-head measurements |
+| `direction-measurement-mode` | `single_head` | Set `multi_head_median` to add comparisons with every trusted update |
 | `direction-reference` | `round_start_global_model` | Use round-start global updates. Set `unweighted_all_client_mean` for legacy residuals |
 | `magnitude-threshold` | `0.25` | Relative interval tolerance in `[0,1]` |
 | `magnitude-boundary-rtol` | `1e-5` | Nonnegative `isclose` relative tolerance |
@@ -73,7 +74,7 @@ r_i = F(W_i - W_mean)           # legacy direction
 delta_i = F(W_i - W_t)          # default direction, magnitude, clustering
 ```
 
-The implementation computes the trainable portion of the mean after flattening,
+Only the mean-reference mode computes the trainable mean after flattening,
 which is equivalent by linearity. It is unweighted by example count and includes
 clients ultimately rejected. Failed replies cannot contribute a model and are
 excluded under the existing successful-population policy. The mean never replaces
@@ -86,7 +87,7 @@ float32 standard updates, row L2 normalization, fresh unwhitened PCA, and contri
 HDBSCAN. Its binary head-relative score is unchanged; membership strength is
 `probabilities_`, not benign probability and not the component score.
 
-## Direction
+## Legacy direction score in both modes
 
 Use `v_i = delta_i` with the default reference and `v_i = r_i` in legacy mode.
 Compare each vector to the trusted head with the same reference.
@@ -98,14 +99,81 @@ angle_head = 0.0
 D_i = int(angle_i < direction_threshold_degrees)
 ```
 
-The default threshold is strict: exactly 90 degrees fails. Only head-to-client
-angles are computed. A comparison involving an exact zero vector gives 90 degrees
+The default threshold excludes exactly 90 degrees. Only the primary head
+contributes to this score. A comparison involving an exact zero vector gives 90 degrees
 under the epsilon formula; the head angle is explicitly zero even for a zero head.
 Zero vectors are flagged. A zero vector has undefined geometric direction, and the
 90-degree result is a computational convention. At the default threshold, a zero
 head gives every non-head client direction score 0. Very small nonzero norms can
 make the norm product comparable to epsilon, pulling the cosine toward zero and
-the angle toward 90 degrees. There is no separate near-zero policy.
+the angle toward 90 degrees.
+
+## Multi-head direction measurements
+
+Set `training.direction-measurement-mode` to `multi_head_median` for a
+combined-defense run with at least two trusted heads, `fraction-train=1.0`
+and `direction-reference=round_start_global_model`. Each round requires every
+configured head. The current IID example uses 15 clients, five heads, zero
+malicious clients and three rounds. Run it with
+`python run.py --config run_config.json --clients 15 --trusted-head-count 5 --rounds 3`.
+Use `single_head` for a single trusted client, legacy mean centering, or runs
+without combined reporting.
+
+The server reuses each float64 trainable update before selection. For client
+`i` and trusted partition `j` with `i != j`, the measurement is
+
+```text
+delta_i = F(W_i) - F(W_t)
+cos_ij  = clip(dot(delta_i, delta_j) / (norm(delta_i) * norm(delta_j)), -1, 1)
+a_ij    = degrees(arccos(cos_ij))
+M_i     = median of all defined a_ij for client i
+```
+
+The median of an even number of values averages the middle two. For example,
+angles of 30°, 32°, 35° and 38° give 33.5°. Self-comparisons are null in JSON
+and gray blanks in Excel. A real 0° between distinct updates counts. A norm
+at or below epsilon invalidates the direction. A trusted failure aborts the
+round. An affected regular client retains its row, reason and zero comparisons,
+with undefined angles and statistics left blank. Nonfinite inputs and schema
+errors abort analysis. The multi-head median has no cutoff or vote. Selection
+and direction confusion matrices still use the legacy score.
+
+### Workbook column guide for multi-head mode
+
+| Sheet and fields | Interpretation |
+|---|---|
+| All five client sheets · Round, Client ID, Client Role | Completed round, stable partition identity and server-assigned role (`trusted_head` or `client`). |
+| All five client sheets · Ground Truth, Attack Type | Blue Trusted, green Benign regular or red Fake regular. Attack Type records the assigned attack or None. These labels come from the simulation after selection. |
+| Scores · Multi-Head Median Angle | The same `M_i` as Direction. The existing Direction Score, Trust Score and Selected fields retain their original meaning. |
+| Direction · Direction Vector Reference, Client Update L2 Norm | Starting model used for subtraction and Euclidean length of the resulting update. |
+| Direction · Model-to-Global Angle | Direct angle between submitted trainable weights and round-start trainable weights, including for heads. |
+| Direction · Angle to client_N, Cosine Similarity to client_N | One column of each kind per trusted reference. They contain `a_ij` and `cos_ij`. |
+| Direction · Valid Comparison Count, Minimum, Maximum, Mean, Median, Standard Deviation, Angular Range | Count, extremes, arithmetic average, middle value, population spread (ddof 0) and maximum minus minimum over defined comparisons only. |
+| Direction · Zero or Near-Zero Update, Direction Valid, Invalid Reason | Whether the norm is at most epsilon, whether the measurement is defined and why it is absent. |
+| Direction · Legacy Head Client ID, Legacy Cosine Similarity to Head, Legacy Scoring Angle, Legacy Direction Threshold, Legacy Direction Score | Primary reference, stabilized cosine, angle, strict threshold and binary score used for combined trust. The primary head's legacy scoring angle remains zero. |
+| Direction · Head Direction Vector L2 Norm, Client Zero Direction Vector, Head Zero Direction Vector | Legacy reference length and exact-zero flags for the client and primary head. |
+| Direction · Multi-Head Decision Status | Always `Not evaluated` in Phase 2, including for invalid measurements. |
+| Trusted Pairs · Round, Trusted Client A and B, Client A and B Update Norms | Each unordered pair once per round, lower numeric ID first, with both update lengths. |
+| Trusted Pairs · Dot Product, Cosine Similarity, Angle, Valid Comparison, Invalid Reason | Raw trainable update dot product, normalized similarity, angle and comparison status. All pairs must be valid in a completed round. |
+| Direction Summary · Round, Total Participating Clients, Trusted, Benign Regular and Fake counts, Valid and Invalid Direction counts | Counts of actual participants by category and measurement status, including clients rejected by trust. |
+| Direction Summary · Minimum, Maximum, Mean, Median and Std of Median Angles per group | Each valid client contributes one `M_i`. The server computes the group extremes, average, median and population standard deviation after selection. |
+| Direction Summary · Mean and Median Fake Minus Mean and Median Benign | Fake group statistic minus the corresponding benign regular statistic in degrees. Missing groups have blank statistics and differences. |
+
+Configuration covers the full population. Trusted, benign regular and fake
+counts sum to the population. Their percentages use that denominator except
+for Fake Percentage Among Regular Clients. Total Benign Including Trusted sums
+the first two groups. All regular clients are attack eligible. ID lists and
+per-client mappings identify group and attack type. For H heads and R regular
+clients, full participation with valid updates gives H−1 comparisons per head,
+H per regular client, H(H−1)/2 trusted pairs and H(H−1)/2 + RH unique comparisons.
+
+Completed-round JSON contains `clients[client_id].multi_head_direction`,
+`trusted_pairs` and `direction_summary`. TensorBoard uses
+`detection/multi_head_direction/<client_id>/` for the median, mean, minimum,
+maximum, population standard deviation and valid count. Group medians use
+`groups/{trusted,benign,fake}/median_angle` under the same prefix. Undefined
+statistics are skipped. The `heatmap` image and `defense/round_NNN_direction.png`
+use a fixed 0–180° scale, masking undefined comparisons.
 
 ### Zero-malicious IID comparison
 
@@ -234,14 +302,14 @@ The workbook contains `Scores`, `Direction`, `Magnitude`, `Validation`,
 client per completed round, numeric round/client ordering, frozen headers,
 filters, typed numeric/Boolean cells, and percentage display for fractional
 accuracies. The clustering sheet stores **all** PCA coordinates in a labeled JSON
-field. Each per-client sheet appends `Client Role`, derived by the server from
+field. Each per-client sheet includes `Client Role`, derived by the server from
 the partition and trusted head count. Configuration lists the trusted IDs,
 regular and attack-eligible counts, primary reference, effective settings, validation source, run,
 model, dataset, available seeds, attack configuration, and available code revision.
 **Fake client count** counts the fixed assignments saved in
 `attacks/assignment_and_poisoning.json` after population limits and head protection.
 **Assigned attack for client_N** shows `label_flip`, `backdoor`, `model_replacement`,
-or `None (clean)` for every configured client, including those absent from a round.
+or `None` (`None (clean)` in single-head Configuration) for every configured client, including those absent from a round.
 Assignments include scheduled attacks even on inactive rounds. With attacks disabled,
 the count is zero and every client is clean.
 The Flower run ID is stored as text to preserve every digit of its 64-bit value
@@ -253,18 +321,18 @@ Compact structured results keyed by stable client ID are also written to
 `defense/round_NNN.json` after round completion. `defense_config.json` records
 effective settings. Round JSON and the Direction sheet record the effective
 direction reference, clipped cosine similarity, angle, threshold, vector norms,
-zero-vector flags, and score. The workbook labels the model reference as
+zero-vector flags, and score. In single-head mode the workbook labels the model reference as
 **Direction Vector Baseline**. Columns E (cosine) and G (scoring angle) compare the
 client and head direction vectors, which both use that baseline. The head's
 self-angle in G is zero.
 
-Column F (`model_to_global_angle`) compares each submitted model, including the head,
+Single-head column F (multi-head **Model-to-Global Angle**, JSON `model_to_global_angle`) compares each submitted model, including the head,
 directly to the immutable global model at the start of the same round. For flattened
 trainable weights normalized to unit vectors `u = F(W_i) / ||F(W_i)||` and
 `v = F(W_t) / ||F(W_t)||`, the angle in degrees is
 `degrees(2 * atan2(||u - v||, ||u + v||))`. This diagnostic uses the same global
 reference in both scoring modes and has no effect on selection. If either model
-has zero trainable norm, Excel shows `unavailable`, JSON stores `null`, and
+has zero trainable norm, Excel shows a blank (`unavailable` in single-head mode), JSON stores `null`, and
 TensorBoard skips that scalar. TensorBoard records available measurements under
 `detection/direction/`. Historical residual norms refer to the legacy mean-centered
 vectors. Existing workbooks retain their original headers and values.
@@ -272,7 +340,8 @@ Existing clustering artifacts, rejected-client archives, and
 global snapshots remain available under their usual paths.
 
 Each save validates alignment and merges existing workbook history by round and
-client ID. Identical repeated saves cannot duplicate rows; conflicting historical
+client ID, by round and ordered pair for Trusted Pairs, and by round for
+Direction Summary. Identical repeated saves cannot duplicate rows. Conflicting historical
 rows or mismatched configuration fail clearly. A file lock prevents concurrent
 writers. A temporary file in the **same run directory** is fully written before
 atomic replacement of the destination. Failure reports the path and original
