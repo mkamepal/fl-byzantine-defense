@@ -117,6 +117,13 @@ def tiny_model(learning_rate=.01):
 
 class ReplacementLifecycleTests(unittest.TestCase):
     def setUp(self):
+        # The synthetic grid runs outside Flower's task launcher.
+        try:
+            from flwr.supercore.task_identity import TaskIdentity
+        except ImportError:
+            pass
+        else:
+            self.enterContext(patch.multiple(TaskIdentity, _run_id=99, _task_id=1, _node_id=0))
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)
         cifar10._partition_plan.cache_clear();self.addCleanup(cifar10._partition_plan.cache_clear)

@@ -14,7 +14,7 @@ MALICIOUS_COUNTS = (0, 3, 5, 7, 9)
 ROUNDS = 10
 
 
-def completed_training(log_path):
+def completed_training(log_path, rounds=ROUNDS):
     """Check server results because Flower can exit zero after a failed run."""
     marker = "TensorBoard experiment: "
     with log_path.open(encoding="utf-8", errors="replace") as log_file:
@@ -27,15 +27,20 @@ def completed_training(log_path):
                 except (OSError, ValueError):
                     return False
                 return all(str(round_number) in metrics.get("training", {})
-                           for round_number in range(1, ROUNDS + 1))
+                           for round_number in range(1, rounds + 1))
     return False
 
 
 def main():
+    from fl_defense.detection.defense_config import DETECTION_MODES
+
     project = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Validate all scenarios without training")
     parser.add_argument("--cpu", action="store_true", help="Run without GPU reservations")
+    parser.add_argument("--rounds", type=int, default=ROUNDS, help="Server rounds per scenario (default %(default)s)")
+    parser.add_argument("--direction-detection-mode", choices=DETECTION_MODES,
+                        help="Override the direction detector for this sweep only")
     parser.add_argument("--malicious", type=int, choices=MALICIOUS_COUNTS,
                         help="Run a single scenario instead of the full sweep")
     args = parser.parse_args()
@@ -48,8 +53,10 @@ def main():
     counts = MALICIOUS_COUNTS if args.malicious is None else (args.malicious,)
     for count in counts:
         config = deepcopy(baseline)
+        if args.direction_detection_mode:
+            config["training"]["direction-detection-mode"] = args.direction_detection_mode
         config["training"].update({
-            "num-server-rounds": ROUNDS,
+            "num-server-rounds": args.rounds,
             "attacks-enabled": True,
             "attacks-num-malicious": count,
             "dataset-dir": str(project / "datasets"),
@@ -69,7 +76,8 @@ def main():
         if len(assignments) != count:
             parser.error(f"Requested {count} malicious clients, but configuration assigns {len(assignments)}")
         print(f"{count}/{population} malicious clients, {len(trusted)} trusted heads, "
-              f"{population - len(trusted)} eligible, {ROUNDS} rounds", flush=True)
+              f"{population - len(trusted)} eligible, {args.rounds} rounds, "
+              f"direction={training['direction-detection-mode']}", flush=True)
         cases[count] = config
 
     if args.dry_run:
@@ -89,8 +97,8 @@ def main():
                 [sys.executable, "-u", str(project / "run.py"), "--config", str(config_path)],
                 cwd=project, env=env, stdout=log_file, stderr=log_file,
             )
-        if status or not completed_training(log_path):
-            print(f"Run did not complete all {ROUNDS} rounds. See {log_path}", file=sys.stderr)
+        if status or not completed_training(log_path, args.rounds):
+            print(f"Run did not complete all {args.rounds} rounds. See {log_path}", file=sys.stderr)
             return status or 1
     return 0
 

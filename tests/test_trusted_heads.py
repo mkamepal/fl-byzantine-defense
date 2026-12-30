@@ -199,8 +199,14 @@ class ParticipationTests(unittest.TestCase):
                 reader = events(logger.run_dir)
                 tag = "detection/multi_head_direction"
                 self.assertEqual(len(reader.Tensors(f"{tag}/heatmap")), 2)
+                for plot in ("group_medians", "group_std", "client_medians", "signed_deviations",
+                             "boxplots", "extremes"):
+                    image = logger.run_dir / "defense" / f"direction_{plot}.png"
+                    self.assertTrue(image.read_bytes().startswith(b"\x89PNG"))
+                    self.assertEqual([event.step for event in reader.Tensors(f"{tag}/{plot}")], [2])
                 for group in ("trusted", "benign"):
                     self.assertEqual(len(reader.Tensors(f"{tag}/groups/{group}/median_angle")), 2)
+                    self.assertEqual(len(reader.Tensors(f"{tag}/groups/{group}/std_angle")), 2)
                 self.assertNotIn(f"{tag}/groups/fake/median_angle", reader.Tags()["tensors"])
                 for rnd in (1, 2):
                     path = logger.run_dir / "defense" / f"round_{rnd:03d}"
@@ -210,7 +216,7 @@ class ParticipationTests(unittest.TestCase):
                     row = data["clients"]["client_1"]["multi_head_direction"]
                     self.assertIsNone(row["angles_to_trusted"]["client_1"])
                     for key in ("mean_angle", "median_angle", "std_angle", "minimum_angle",
-                                "maximum_angle", "valid_comparisons"):
+                                "maximum_angle", "valid_comparisons", "signed_deviation", "absolute_deviation"):
                         self.assertEqual(len(reader.Tensors(f"{tag}/client_1/{key}")), 2)
         for single, multi in zip(*aggregated, strict=True):
             np.testing.assert_allclose(single, multi, atol=1e-7)

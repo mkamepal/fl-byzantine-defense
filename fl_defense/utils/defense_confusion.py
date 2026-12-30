@@ -77,6 +77,9 @@ def build_reports(completed_rounds, assignments, num_clients):
             actual = int(cid in assignments)
             for name in DEFENSES:
                 score = clients[cid].get(name, {}).get("score")
+                if (name == "direction" and record.get("direction_detection_mode") == "enforce"
+                        and clients[cid].get("dynamic_eligible") is False and score is None):
+                    continue  # Invalid directions have no binary prediction.
                 if type(score) is not int or score not in (0, 1):
                     raise ValueError(f"Missing or nonbinary {name} score for round {rnd}, {cid}")
                 predicted = 1 - score
@@ -142,7 +145,8 @@ def save_defense_confusion(logger, completed_rounds, num_rounds):
         "score_policy": "0 = predicted malicious; 1 = predicted benign; malicious is the positive class.",
         "matrix_layout": "Rows actual, columns predicted; class order [benign, malicious]; [[TN, FP], [FN, TP]].",
         "observation_policy": "One successful client reply per completed round, including rejected clients "
-                              "and the trusted head; missing/failed/unsampled clients excluded. "
+                              "and the trusted heads. Missing/failed/unsampled replies and undefined active "
+                              "direction decisions are excluded from the corresponding component. "
                               "Repeated clients are not independent clients; counts are not sample-weighted.",
         "interpretation": "Component decisions observed in this combined-defense run, not separate "
                           "training experiments or CIFAR-10 image-classification confusion matrices.",

@@ -299,3 +299,175 @@ class MultiHeadWorkbookTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     writer.save({2: bad})
                 self.assertEqual(writer.path.read_bytes(), original)
+
+
+class PhaseTwoReportingTests(unittest.TestCase):
+    def test_one_head_still_uses_legacy_scoring(self):
+        cfg = {**config_for(heads=1), "direction-measurement-mode": SINGLE_HEAD}
+        validate_experiment_config(cfg)
+        record = synthetic_round(cfg)
+        self.assertNotIn("trusted_pairs", record)
+        self.assertNotIn("multi_head_direction", record["clients"]["client_0"])
+        self.assertEqual(record["clients"]["client_0"]["direction"]["angle"], 0.)
+        self.assertEqual(record["clients"]["client_9"]["direction"]["score"], 0)
+
+    def test_aligned_updates_extremes_and_ties(self):
+        rows = measure_multi_head_direction({
+            "client_0": [1, 1], "client_1": [2, 2], "client_2": [-1, 1],
+            "client_10": [4, 4], "client_11": [0, 0], "client_12": [1, 1.000001],
+        }, ("client_2", "client_1", "client_0"))
+        self.assertEqual(rows["client_0"]["nearest_trusted_client_id"], "client_1")
+        self.assertEqual(rows["client_10"]["median_angle"], 0.)
+        self.assertEqual(rows["client_10"]["nearest_trusted_client_id"], "client_0")
+        self.assertEqual(rows["client_10"]["farthest_trusted_client_id"], "client_2")
+        self.assertIsNone(rows["client_11"]["nearest_trusted_client_id"])
+        self.assertIsNone(rows["client_11"]["farthest_trusted_client_id"])
+        self.assertGreater(rows["client_12"]["minimum_angle"], 0)
+
+    def test_manifest_classification_and_zero_denominator(self):
+        cfg = config_for(heads=2)
+        with tempfile.TemporaryDirectory() as folder:
+            synthetic_reporting(folder, cfg)
+            manifest = Path(folder) / "attacks" / "assignment_and_poisoning.json"
+            data = json.loads(manifest.read_text())
+            data["assignments"] = {"client_2": "model_replacement", "client_4": "backdoor", "client_7": "label_flip"}
+            manifest.write_text(json.dumps(data))
+            classes = classify_clients(folder, cfg)
+            self.assertEqual({cid: row["attack_type"] for cid, row in classes.items()
+                              if row["ground_truth"] == "Fake"}, data["assignments"])
+            meta = reporting_metadata(cfg, classes)
+            self.assertEqual(meta["Model Replacement Client IDs"], "client_2")
+            record = synthetic_round(cfg)
+            complete_direction_report(record, classes)
+            summary = record["direction_summary"]
+            self.assertEqual(summary["groups"]["Trusted"]["std_angle"], 0.)
+            for group in ("fake", "benign"):
+                self.assertIsNone(summary[group + "_std_ratio"])
+                self.assertIs(summary[group + "_std_ratio_valid"], False)
+            writer = DefenseExcel(folder, meta)
+            writer.save({1: record})
+            writer.save({1: record})
+            book = load_workbook(writer.path)
+            try:
+                header, row = book["Direction Summary"].values
+                self.assertIsNone(row[header.index("Fake Standard Deviation / Trusted Standard Deviation")])
+                self.assertIs(row[header.index("Fake Standard Deviation Ratio Valid")], False)
+            finally:
+                book.close()
+
+    def test_client_history_missing_and_invalid_replies(self):
+        cfg = config_for(malicious=0)
+        with tempfile.TemporaryDirectory() as folder:
+            meta, classes = synthetic_reporting(folder, cfg)
+            for rnd in (1, 2):
+                record = synthetic_round(cfg, rnd, zero_client="client_10")
+                del record["clients"]["client_14"]
+                if rnd == 2:
+                    del record["clients"]["client_11"]
+                complete_direction_report(record, classes)
+                DefenseExcel(folder, meta).save({rnd: record})
+            book = load_workbook(Path(folder) / "defense_scores.xlsx")
+            try:
+                header, *rows = book["Client Direction Summary"].values
+                invalid, partial, absent = [dict(zip(header, rows[i], strict=True)) for i in (10, 11, 14)]
+                self.assertEqual(invalid["Invalid Direction Rounds"], 2)
+                self.assertEqual(invalid["Valid Direction Rounds"], 0)
+                self.assertIsNone(invalid["Mean Signed Deviation from Trusted Median"])
+                self.assertIsNone(invalid["Standard Deviation Across Rounds"])
+                self.assertEqual(partial["Participating Rounds"], 1)
+                self.assertEqual(partial["Standard Deviation Across Rounds"], 0.)
+                self.assertEqual(absent["Participating Rounds"], 0)
+                self.assertIsNone(absent["Selection Percentage"])
+                self.assertEqual(absent["Total Rejected Rounds"], 0)
+            finally:
+                book.close()
+
+    def test_three_round_snapshots_and_comparisons(self):
+        for malicious in (0, 3):
+            with self.subTest(malicious=malicious), tempfile.TemporaryDirectory() as folder:
+                cfg = config_for(malicious=malicious)
+                meta, classes = synthetic_reporting(folder, cfg)
+                writer = DefenseExcel(folder, meta)
+                history = {}
+                for rnd in (1, 2, 3):
+                    record = synthetic_round(cfg, rnd)
+                    complete_direction_report(record, classes)
+                    history[rnd] = record
+                    writer.save(history)
+                    by_group = {g: [c["multi_head_direction"]["median_angle"] for c in record["clients"].values()
+                                    if c["ground_truth"] == g] for g in ("Trusted", "Benign", "Fake")}
+                    trusted, benign, fake = by_group.values()
+                    summary = record["direction_summary"]
+                    reference = np.median(trusted)
+                    for client in record["clients"].values():
+                        row = client["multi_head_direction"]
+                        delta = row["median_angle"] - reference
+                        self.assertEqual(row["trusted_group_median"], reference)
+                        self.assertEqual(row["signed_deviation"], delta)
+                        self.assertEqual(row["absolute_deviation"], abs(delta))
+                    self.assertAlmostEqual(summary["benign_std_ratio"], np.std(benign) / np.std(trusted))
+                    self.assertTrue(summary["benign_std_ratio_valid"])
+                    self.assertAlmostEqual(summary["maximum_benign_minus_trusted_median"], max(benign) - reference)
+                    self.assertAlmostEqual(summary["absolute_benign_minus_trusted_median_angle"],
+                                           abs(np.median(benign) - reference))
+                    if malicious:
+                        self.assertAlmostEqual(summary["fake_minus_benign_median_angle"], np.median(fake) - np.median(benign))
+                        self.assertAlmostEqual(summary["minimum_fake_minus_trusted_median"], min(fake) - reference)
+                        self.assertAlmostEqual(summary["separation_gap"], min(fake) - max(benign))
+                        self.assertAlmostEqual(summary["fake_std_ratio"], np.std(fake) / np.std(trusted))
+                    else:
+                        self.assertIsNone(summary["separation_gap"])
+                        self.assertIsNone(summary["fake_std_ratio_valid"])
+                        self.assertTrue(all(v is None for v in summary["groups"]["Fake"].values()))
+                DefenseExcel(folder, meta).save(history)
+                book = load_workbook(writer.path)
+                try:
+                    group_sheet = book["Direction Summary"]
+                    group_header = [cell.value for cell in group_sheet[1]]
+                    gap_cell = group_sheet[2][group_header.index("Separation Gap")]
+                    self.assertIn("°", gap_cell.number_format)
+                    self.assertEqual(gap_cell.value is None, malicious == 0)
+                    for pair in list(book["Trusted Pairs"].values)[1:]:
+                        rnd, a, b, norm_a, norm_b, dot, cosine, angle, valid, reason = pair
+                        self.assertTrue(valid)
+                        self.assertIsNone(reason)
+                        self.assertAlmostEqual(dot / (norm_a * norm_b), cosine)
+                        self.assertAlmostEqual(np.cos(np.radians(angle)), cosine)
+                        for cid, head in ((a, b), (b, a)):
+                            data = history[rnd]["clients"][cid]["multi_head_direction"]
+                            self.assertAlmostEqual(angle, data["angles_to_trusted"][head])
+                    for page in book:
+                        self.assertTrue(page.freeze_panes and page.auto_filter.ref)
+                        if page.title == "Configuration":
+                            continue
+                        expected = {"Trusted Pairs": 30, "Direction Summary": 3, "Client Direction Summary": 15}
+                        self.assertEqual(page.max_row - 1, expected.get(page.title, 45))
+                        if page.title not in expected:
+                            for rnd, cid, role, group, attack, *_ in list(page.values)[1:]:
+                                self.assertEqual(group, classes[cid]["ground_truth"])
+                                self.assertEqual(attack, classes[cid]["attack_type"] or "None")
+                                self.assertEqual(role, "trusted_head" if group == "Trusted" else "client")
+                    header, *rows = book["Client Direction Summary"].values
+                    self.assertEqual([row[0] for row in rows], list(classes))
+                    for values in rows:
+                        row = dict(zip(header, values, strict=True))
+                        clients = [record["clients"][row["Client ID"]] for record in history.values()]
+                        medians = [c["multi_head_direction"]["median_angle"] for c in clients]
+                        deltas = np.array([c["multi_head_direction"]["signed_deviation"] for c in clients])
+                        self.assertEqual(row["Participating Rounds"], 3)
+                        self.assertAlmostEqual(row["Median of Median Angles Across Rounds"], np.median(medians))
+                        self.assertAlmostEqual(row["Standard Deviation Across Rounds"], np.std(medians))
+                        self.assertAlmostEqual(row["Mean Signed Deviation from Trusted Median"], deltas.mean())
+                        self.assertAlmostEqual(row["Mean Absolute Deviation from Trusted Median"], np.abs(deltas).mean())
+                        self.assertAlmostEqual(row["Maximum Absolute Deviation from Trusted Median"], np.abs(deltas).max())
+                        self.assertEqual(row["Number of Rounds Above Trusted Median"], sum(deltas > 0))
+                        self.assertEqual(row["Number of Rounds Below Trusted Median"], sum(deltas < 0))
+                        selected = sum(c["selected"] for c in clients)
+                        self.assertAlmostEqual(row["Selection Percentage"], selected / 3)
+                        self.assertEqual(row["Total Selected Rounds"], selected)
+                        self.assertEqual(row["Total Rejected Rounds"], 3 - selected)
+                        for name in ("Legacy Direction", "Clustering", "Magnitude", "Validation"):
+                            component = name.split()[-1].lower()
+                            self.assertEqual(row[name + " Failures"], sum(c[component]["score"] == 0 for c in clients))
+                finally:
+                    book.close()

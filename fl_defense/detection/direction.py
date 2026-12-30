@@ -41,9 +41,12 @@ def angle_statistics(values):
         return dict.fromkeys(("minimum_angle", "maximum_angle", "mean_angle", "median_angle",
                               "std_angle", "angular_range"))
     values = np.asarray(values, dtype=np.float64)
+    span = float(np.ptp(values))
+    # A rounded mean of identical floats can otherwise produce a tiny nonzero
+    # denominator in the group spread ratios.
     return {"minimum_angle": float(values.min()), "maximum_angle": float(values.max()),
             "mean_angle": float(values.mean()), "median_angle": float(np.median(values)),
-            "std_angle": float(values.std(ddof=0)), "angular_range": float(np.ptp(values))}
+            "std_angle": float(values.std(ddof=0)) if span else 0.0, "angular_range": span}
 
 
 def measure_multi_head_direction(vectors, trusted_client_ids, epsilon=1e-12):
@@ -92,11 +95,17 @@ def measure_multi_head_direction(vectors, trusted_client_ids, epsilon=1e-12):
     if not np.isfinite(dots).all() or not np.isfinite(cosine).all():
         raise ValueError("Non-finite trusted comparison")
     np.clip(cosine, -1., 1., out=cosine)
-    # Equal updates may round just below 1. Preserve genuinely small nonzero angles.
-    equal_norms = norms[:, None] == norms[:count]
-    for i, j in zip(*np.where(defined & equal_norms & (cosine < 1)), strict=True):
-        if np.array_equal(rows[i], rows[j]):
+    # Parallel updates can round just below 1 even when one is an exact
+    # positive multiple of the other. Never round a merely small angle to zero.
+    for i, j in zip(*np.where(defined & (cosine < 1) & (cosine > 1 - 1e-10)), strict=True):
+        if i < j:
+            continue
+        pivot = np.argmax(np.abs(rows[j]))
+        scale = rows[i][pivot] / rows[j][pivot]
+        if scale > 0 and np.array_equal(rows[i], scale * rows[j]):
             cosine[i, j] = 1.0
+            if i < count:
+                cosine[j, i] = 1.0
     angles = np.empty_like(cosine)
     angles[defined] = np.degrees(np.arccos(cosine[defined]))
 
@@ -114,6 +123,11 @@ def measure_multi_head_direction(vectors, trusted_client_ids, epsilon=1e-12):
                              ("dot_to_trusted", dots)):
             results[cid][name] = {head: float(matrix[i, j]) if defined[i, j] else None
                                   for j, head in enumerate(trusted)}
+        distances = results[cid]["angles_to_trusted"]
+        # Trusted IDs are numerically ordered, so the first ID wins ties.
+        heads = [head for head in trusted if distances[head] is not None]
+        results[cid]["nearest_trusted_client_id"] = min(heads, key=distances.get, default=None)
+        results[cid]["farthest_trusted_client_id"] = max(heads, key=distances.get, default=None)
     return results
 
 

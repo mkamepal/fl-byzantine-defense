@@ -9,6 +9,7 @@ from fl_defense.data.client_identity import client_id, client_role, trusted_ids_
 from fl_defense.aggregation.trusted_participation import verify_trusted_participation
 from fl_defense.detection.clustering_output import persist_clustering
 from fl_defense.utils.weight_archive import save_json
+from fl_defense.utils.direction_plots import log_direction_history
 from fl_defense.utils.direction_reporting import (
     classify_clients, complete_direction_report, log_multi_head_direction, reporting_metadata,
 )
@@ -42,9 +43,10 @@ class LoggedFedAvg(FedAvg):
                 raise ValueError("Combined trust requires an operational clustering defense")
             from fl_defense.utils.defense_excel import DefenseExcel
             from fl_defense.attacks.config import AttackConfig
-            logging.getLogger("flwr").info("Direction reference: %s, measurement mode: %s",
+            logging.getLogger("flwr").info("Direction reference: %s, measurement mode: %s, detection mode: %s",
                                            combined_defense.config.direction_reference,
-                                           combined_defense.config.direction_measurement_mode)
+                                           combined_defense.config.direction_measurement_mode,
+                                           combined_defense.config.direction_detection_mode)
             self.reporting_classes = classify_clients(logger.run_dir, config)
             self.defense_excel = DefenseExcel(logger.run_dir, {
                 "Run ID": logger.config["flower_run_id"],
@@ -56,8 +58,6 @@ class LoggedFedAvg(FedAvg):
                 "Total Clients": num_clients,
                 "Trusted Head Count": len(self.trusted_ids),
                 "Trusted Head IDs": ", ".join(self.trusted_ids),
-                "Regular Client Count": num_clients - len(self.trusted_ids),
-                "Attack Eligible Client Count": num_clients - len(self.trusted_ids),
                 "Primary Reference Client": clustering_defense.config.head_client,
                 **reporting_metadata(config, self.reporting_classes),
                 "Validation-data source": combined_defense.evaluator.source,
@@ -85,7 +85,7 @@ class LoggedFedAvg(FedAvg):
                 if self._pending_defense is None or self._pending_defense["round"] != server_round:
                     raise ValueError("Missing defense results for completed round")
                 record = self._pending_defense
-                complete_direction_report(record, self.reporting_classes)
+                complete_direction_report(record, self.reporting_classes, self.completed_defense_rounds.get(server_round - 1))
                 self.completed_defense_rounds[server_round] = record
                 directory = self.logger.run_dir / "defense"
                 directory.mkdir(exist_ok=True)
@@ -108,6 +108,7 @@ class LoggedFedAvg(FedAvg):
                              evaluate_fn=completed if self.combined_defense is not None else evaluate_fn, **extra)
         if self.combined_defense is not None:
             from fl_defense.utils.defense_confusion import save_defense_confusion
+            log_direction_history(self.logger, self.completed_defense_rounds)
             save_defense_confusion(self.logger, self.completed_defense_rounds, num_rounds)
         return result
 
@@ -226,7 +227,8 @@ class LoggedFedAvg(FedAvg):
         accepted, rejected = [], []
         for cid in sorted(records, key=client_number):
             value = records[cid]
-            entry = f"{cid} (trust={value['trust_score']:.6g})"
+            score = value["trust_score"]
+            entry = f"{cid} (trust={score:.6g})" if score is not None else f"{cid} (invalid direction, excluded)"
             (accepted if value["selected"] else rejected).append(entry)
         threshold = self.combined_defense.config.trust_threshold
         lines = [f"Round {server_round} global aggregation (successful client updates; trust >= {threshold:.6g})",
@@ -265,11 +267,16 @@ class LoggedFedAvg(FedAvg):
                                                        trusted_client_ids=self.trusted_ids)
                 selected = [cid for cid, value in record["clients"].items() if value["selected"]]
                 for cid, value in record["clients"].items():
-                    self.logger.client_event(cid, "detection/trust", server_round, {
+                    metrics = {
                         "score": value["trust_score"], "selected": int(value["selected"]),
                         **{name + "_score": value[name]["score"] for name in
                            ("clustering", "direction", "magnitude", "validation")},
-                    })
+                    }
+                    if "dynamic_direction" in value:
+                        metrics.update(legacy_score=value["legacy_trust_score"], dynamic_score=value["dynamic_trust_score"],
+                                       dynamic_eligible=int(value["dynamic_eligible"]))
+                    self.logger.client_event(cid, "detection/trust", server_round,
+                                             {k: v for k, v in metrics.items() if v is not None})
                 self.logger.server_event(server_round, {"selected_clients": len(selected),
                                                        "rejected_clients": len(clients) - len(selected)},
                                          category="detection/trust")

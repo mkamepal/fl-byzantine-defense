@@ -5,10 +5,11 @@ from collections import Counter
 import numpy as np
 
 from fl_defense.data.client_identity import client_id, is_trusted_client, trusted_ids_from_config
-from fl_defense.detection.defense_config import MULTI_HEAD, ROUND_START_GLOBAL, SINGLE_HEAD
+from fl_defense.detection.defense_config import BASELINE, ENFORCE, MULTI_HEAD, ROUND_START_GLOBAL, SINGLE_HEAD, DefenseConfig
 from fl_defense.detection.direction import angle_statistics
 from fl_defense.detection.parameters import client_number
-from fl_defense.utils.defense_confusion import load_run_assignments
+from fl_defense.utils.defense_confusion import DEFENSES, load_run_assignments
+from fl_defense.utils.direction_evaluation import complete_dynamic_report, log_dynamic_direction
 from fl_defense.utils.weight_archive import _publish
 
 
@@ -46,6 +47,8 @@ def reporting_metadata(config, classes):
     pairs = h * (h - 1) // 2
     mode = config.get("direction-measurement-mode", SINGLE_HEAD)
     multi = mode == MULTI_HEAD
+    cfg = DefenseConfig.from_config(config)
+    enforce = cfg.direction_detection_mode == ENFORCE
     rows = {
         "Total Client Count": total, "Trusted Client Count": h, "Benign Regular Client Count": len(benign),
         "Fake Client Count": len(fake), "Total Benign Including Trusted": total - len(fake),
@@ -56,6 +59,29 @@ def reporting_metadata(config, classes):
         "Fake Client Percentage": len(fake) / total,
         "Fake Percentage Among Regular Clients": len(fake) / regular if regular else None,
         "Direction Measurement Mode": mode,
+        "Direction Detection Mode": cfg.direction_detection_mode,
+        "Direction Cutoff Method": cfg.direction_cutoff_method,
+        "Direction MAD Multiplier": cfg.direction_mad_multiplier,
+        "Direction Minimum Spread Degrees": cfg.direction_min_spread_degrees,
+        "Previous MAD Multiplier": cfg.direction_mad_multiplier,
+        "Previous Minimum Spread": cfg.direction_min_spread_degrees,
+        "Pairwise MAD Multiplier": cfg.direction_pairwise_mad_multiplier,
+        "Within MAD Multiplier": cfg.direction_within_mad_multiplier,
+        "Combined MAD Multiplier": cfg.direction_combined_mad_multiplier,
+        "Between MAD Enabled": cfg.dynamic_enabled, "Within MAD Enabled": cfg.dynamic_enabled,
+        "Combined MAD Formula": "hypot(MAD_between, MAD_within)",
+        "Minimum Spread Applied to Active Method": cfg.dynamic_enabled and cfg.direction_cutoff_method == BASELINE,
+        "Active Aggregation Method": cfg.direction_cutoff_method if enforce else "legacy",
+        "Direction Comparison Type": "One-sided upper cutoff (<= passes)",
+        "MAD Scaling Method": "Raw MAD",
+        "Direction Cutoff Type": "One-sided upper cutoff",
+        "Direction Comparison Operator": "<=",
+        "Direction Baseline": cfg.direction_reference,
+        "Active Direction Scoring Method": cfg.direction_cutoff_method if enforce else "legacy",
+        "Legacy Direction Threshold": cfg.direction_threshold_degrees,
+        "Dynamic Direction Enabled": cfg.dynamic_enabled,
+        "Dynamic Direction Used For Aggregation": enforce,
+        "Save Cutoff Analysis": cfg.direction_save_cutoff_analysis,
         "Direction Vector Reference": config.get("direction-reference", ROUND_START_GLOBAL),
         "Direction Aggregation Method": "Median" if multi else "Single reference",
         "Trusted Self Comparison": "Excluded" if multi else "Primary self-angle is zero",
@@ -75,7 +101,34 @@ def reporting_metadata(config, classes):
     return rows
 
 
-def complete_direction_report(record, classes):
+def group_comparisons(stats):
+    """Differences of group statistics on valid client medians, in degrees."""
+    trusted, benign, fake = (stats[g] for g in GROUPS)
+    reference = trusted["median_angle"]
+    spread = trusted["std_angle"]
+
+    def difference(x, y):
+        return x - y if x is not None and y is not None else None
+
+    values = {
+        "fake_minus_benign_mean_angle": difference(fake["mean_angle"], benign["mean_angle"]),
+        "fake_minus_benign_median_angle": difference(fake["median_angle"], benign["median_angle"]),
+        "maximum_benign_minus_trusted_median": difference(benign["maximum_angle"], reference),
+        "minimum_fake_minus_trusted_median": difference(fake["minimum_angle"], reference),
+        "separation_gap": difference(fake["minimum_angle"], benign["maximum_angle"]),
+    }
+    for group, data in (("benign", benign), ("fake", fake)):
+        delta = difference(data["median_angle"], reference)
+        values[f"{group}_minus_trusted_median_angle"] = delta
+        values[f"absolute_{group}_minus_trusted_median_angle"] = abs(delta) if delta is not None else None
+        std = data["std_angle"]
+        ratio_valid = bool(spread) if std is not None else None
+        values[f"{group}_std_ratio_valid"] = ratio_valid
+        values[f"{group}_std_ratio"] = std / spread if ratio_valid else None
+    return values
+
+
+def complete_direction_report(record, classes, previous=None):
     """Attach simulated identities and summarize valid client medians, once per completed round."""
     clients = record["clients"]
     for cid, client in clients.items():
@@ -92,12 +145,42 @@ def complete_direction_report(record, classes):
             samples[group].append(measurement["median_angle"])
     valid = sum(map(len, samples.values()))
     stats = {group: angle_statistics(values) for group, values in samples.items()}
-    summary = {"total": len(clients), "counts": {g: counts[g] for g in GROUPS},
-               "valid_count": valid, "invalid_count": len(clients) - valid, "groups": stats}
-    for field in ("mean_angle", "median_angle"):
-        fake, benign = stats["Fake"][field], stats["Benign"][field]
-        summary[f"fake_minus_benign_{field}"] = fake - benign if fake is not None and benign is not None else None
-    record["direction_summary"] = summary
+    reference = stats["Trusted"]["median_angle"]
+    for client in clients.values():
+        measurement = client["multi_head_direction"]
+        delta = measurement["median_angle"] - reference if measurement["valid"] else None
+        measurement.update(trusted_group_median=reference, signed_deviation=delta,
+                           absolute_deviation=abs(delta) if delta is not None else None)
+    record["direction_summary"] = {
+        "total": len(clients), "counts": {g: counts[g] for g in GROUPS},
+        "valid_counts": {g: len(samples[g]) for g in GROUPS},
+        "valid_count": valid, "invalid_count": len(clients) - valid, "groups": stats,
+        **group_comparisons(stats),
+    }
+    if "dynamic_direction" in record:
+        complete_dynamic_report(record, previous)
+
+
+def client_direction_summary(observations):
+    """Summarize one client's completed replies, including invalid and rejected updates."""
+    valid = [row for row in observations if row["valid"]]
+    angles = angle_statistics([row["median_angle"] for row in valid])
+    deviations = [row["signed_deviation"] for row in valid]
+    absolute = [abs(value) for value in deviations]
+    selected = sum(row["selected"] for row in observations)
+    total = len(observations)
+    return {
+        "participating": total, "valid": len(valid), "invalid": total - len(valid), **angles,
+        "mean_signed": float(np.mean(deviations)) if valid else None,
+        "mean_absolute": float(np.mean(absolute)) if valid else None,
+        "max_absolute": max(absolute, default=None),
+        "above": sum(value > 0 for value in deviations),
+        "below": sum(value < 0 for value in deviations),
+        **{name + "_failures": sum(row[name + ".score"] == 0 for row in observations)
+           for name in DEFENSES},
+        "selected": selected, "rejected": total - selected,
+        "selection_percentage": selected / total if total else None,
+    }
 
 
 def log_multi_head_direction(logger, record):
@@ -105,18 +188,22 @@ def log_multi_head_direction(logger, record):
     from matplotlib.figure import Figure
 
     rnd = record["round"]
+    if "dynamic_direction" in record:
+        log_dynamic_direction(logger, record)
     ids = sorted(record["clients"], key=client_number)
     trusted = record["trusted_client_ids"]
     tag = "detection/multi_head_direction"
-    fields = ("median_angle", "mean_angle", "minimum_angle", "maximum_angle", "std_angle", "valid_comparisons")
+    fields = ("median_angle", "mean_angle", "minimum_angle", "maximum_angle", "std_angle", "valid_comparisons",
+              "angular_range", "signed_deviation", "absolute_deviation")
     rows = []
     for cid in ids:
         measurement = record["clients"][cid]["multi_head_direction"]
         logger.client_event(cid, tag, rnd, {k: measurement[k] for k in fields if measurement[k] is not None})
         rows.append([measurement["angles_to_trusted"][head] for head in trusted])
     for group, stats in record["direction_summary"]["groups"].items():
-        if stats["median_angle"] is not None:
-            logger.scalar(f"{tag}/groups/{group.lower()}/median_angle", stats["median_angle"], rnd)
+        for field in ("median_angle", "std_angle"):
+            if stats[field] is not None:
+                logger.scalar(f"{tag}/groups/{group.lower()}/{field}", stats[field], rnd)
 
     data = np.ma.masked_invalid(np.asarray(rows, dtype=np.float64))
     figure = Figure(figsize=(max(7, len(trusted) * 1.2), max(4, len(ids) * .4 + 1.5)), layout="constrained")

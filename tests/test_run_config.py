@@ -9,10 +9,27 @@ from unittest.mock import patch
 from flwr.common.config import parse_config_args
 
 import run
+import run_malicious_sweep as sweep
 from fl_defense.utils.experiment_config import validate_experiment_config
 
 
 class RunConfigTests(unittest.TestCase):
+    def test_sweep_round_override_and_completion(self):
+        with patch("sys.argv", ["sweep", "--dry-run", "--rounds", "30", "--malicious", "0"]), \
+                patch.object(sweep, "run_command") as launch, patch("builtins.print") as output:
+            self.assertEqual(sweep.main(), 0)
+            launch.assert_not_called()
+            self.assertIn("30 rounds", output.call_args.args[0])
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "experiment.log"
+            log.write_text(f"TensorBoard experiment: {directory}\n")
+            metrics = Path(directory) / "metrics.json"
+            metrics.write_text(json.dumps({"training": {i: {} for i in range(1, 11)}}))
+            self.assertTrue(sweep.completed_training(log))
+            self.assertFalse(sweep.completed_training(log, 30))
+            metrics.write_text(json.dumps({"training": {i: {} for i in range(1, 31)}}))
+            self.assertTrue(sweep.completed_training(log, 30))
+
     def test_preflight_merges_actual_pyproject_defaults(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)

@@ -34,6 +34,7 @@ fl-byzantine-defense/
 │   │   ├── __init__.py
 │   │   ├── clustering.py
 │   │   ├── direction.py
+│   │   ├── dynamic_direction.py
 │   │   ├── magnitude.py
 │   │   ├── trust_score.py
 │   │   └── validation.py
@@ -54,6 +55,7 @@ fl-byzantine-defense/
 ├── tests/
 ├── pyproject.toml
 ├── run.py
+├── analyze_direction_methods.py
 ├── run_config.json
 └── README.md
 ```
@@ -152,19 +154,28 @@ python run_malicious_sweep.py --dry-run
 python run_malicious_sweep.py
 ```
 
-The sweep runs five independent 10-round experiments with 0, 3, 5, 7, and 9
+By default the sweep runs five independent 10-round experiments with 0, 3, 5, 7, and 9
 malicious clients. It uses the population, defense, and attack mix from
 `run_config.json`. The zero-malicious run keeps the defense and ASR evaluation
 enabled. The sweep uses the checkout's `datasets/` directory and inherits the
 GPU reservations in the base configuration. Pass `--cpu` for CPU-only execution.
 To run one case at a time, use `python run_malicious_sweep.py --malicious 0` and
 replace `0` with `3`, `5`, `7`, or `9` for subsequent runs.
+Use `--rounds` to override the duration for that invocation. For example,
+these commands validate the full sweep and run one attack scenario in two modes.
+Omit `--malicious 3` to run all five counts per mode.
+
+```bash
+python run_malicious_sweep.py --rounds 30 --dry-run
+python run_malicious_sweep.py --rounds 30 --malicious 3 --direction-detection-mode shadow
+python run_malicious_sweep.py --rounds 30 --malicious 3 --direction-detection-mode enforce
+```
 
 Each sweep saves its per-case configuration and console log under
 `results/malicious-sweep-*/`. Compare round metrics in each run's `metrics.json`
 and inspect per-round decisions under the corresponding `results/tensorboard/`
 run directory. The sweep stops if the launcher fails or the server metrics
-are missing any of the 10 training rounds.
+are missing any of the requested training rounds.
 
 ### Run using one configuration file
 
@@ -259,7 +270,7 @@ trains and evaluates on its own partition. Both configured head IDs must belong
 to the trusted group.
 
 The current IID configuration uses 15 clients, five trusted heads (`client_0`
-through `client_4`), zero malicious clients and three rounds. To run it, use
+through `client_4`), three malicious clients and three rounds. To run it, use
 `python run.py --clients 15 --trusted-head-count 5 --rounds 3`. Validate the
 five attack scenarios with `python run_malicious_sweep.py --dry-run`.
 
@@ -268,9 +279,19 @@ training response before aggregation and stops on missing, duplicate or invalid
 trusted replies. With `training.direction-measurement-mode=multi_head_median`,
 each client gets the median of its update angles to the trusted heads, excluding
 itself. This requires at least two trusted heads and the round-start global
-reference. The default `single_head` omits these diagnostics. Both modes use
-one scoring reference (default `client_0`) and the clean `client_0` validation
-holdout. Additional heads go through ordinary selection and may be rejected.
+reference. The default `single_head` omits these diagnostics. The clean `client_0` validation
+holdout stays fixed. All heads go through combined selection.
+
+The selected configuration uses **shadow** direction detection. It computes an
+upper cutoff from at least three trusted clients' leave-one-out medians each
+round. The configured `trusted_combined_mad` cutoff adds 4.2 times
+`hypot(between MAD, within MAD)` to the trusted median, capped at 180°.
+The 4.2 multiplier is an experimental candidate. Only the previous
+`trusted_mad` baseline applies the 0.5° floor. Shadow keeps legacy single-head
+selection and reports all four alternatives on the same replies. Set `training.direction-detection-mode` to
+`enforce` to use the dynamic score for trust, or `legacy` to turn off dynamic
+scoring. Older configurations default to legacy. See the
+[cutoff and evaluation guide](docs/combined-defense.md#dynamic-direction-detection).
 
 Before the first training round, the server prints every configured client's actual counts
 for each CIFAR-10 class and saves `partition_summary.csv` inside the experiment's
@@ -530,7 +551,7 @@ Client and round counts can vary between experiments without code edits:
 
 ```bash
 python run.py --clients 15 --rounds 20
-python run.py --clients 5 --trusted-head-count 3 --rounds 3
+python run.py --clients 6 --trusted-head-count 3 --rounds 3
 python run.py --config experiments/iid/direction_zero_malicious.json --clients 2 --rounds 2 --pca-components 1
 ```
 
@@ -554,8 +575,9 @@ the library default trust threshold is 0.50 (two passing checks suffice).
 The selected experiment in `run_config.json` overrides `trust-threshold` to **0.51**,
 so three passing checks are required with these equal weights. It also sets
 `clustering-noise-distance-threshold` to **0.5**. Original
-selected models retain Flower's sample-weighted FedAvg aggregation. Set
-`training.trust-enabled=false` for historical clustering-only selection.
+selected models retain Flower's sample-weighted FedAvg aggregation. Use
+`legacy` detection and `single_head` measurement with `training.trust-enabled=false`
+for historical clustering-only selection.
 
 After each successful combined-defense aggregation, the terminal prints the round,
 trust threshold, and **Accepted clients** / **Rejected clients** lists with IDs
@@ -568,7 +590,7 @@ Keep `fraction-train=1.0` to request the trusted client every round. A missing h
 invalid input, insufficient clients, or identical normalized updates aborts the
 experiment; there is no accept-all fallback. Direction, magnitude, and clustering use updates
 relative to the immutable round-start global model. Set `training.direction-reference`
-to `unweighted_all_client_mean` with `single_head` to reproduce legacy direction scoring. Trusted validation evaluates
+to `unweighted_all_client_mean` with `single_head` and `legacy` to reproduce mean-centered scoring. Trusted validation evaluates
 each full client model on the same clean `client_0` holdout.
 
 After each completed round's aggregation and evaluation, the server automatically
@@ -577,9 +599,22 @@ saves `results/tensorboard/run_.../defense_scores.xlsx` and compact
 Validation, Clustering, and Configuration sheets. In multi-head mode, read
 **Median Angle** in Direction for the new measurement. **Model-to-Global Angle**
 compares the submitted and initial weights directly. **Legacy Scoring Angle**
-still determines the direction score. **Trusted Pairs** and **Direction Summary**
-show unique comparisons and group statistics. TensorBoard and
+determines the direction score in legacy and shadow modes. **Trusted Pairs** and **Direction Summary**
+show unique comparisons and group statistics. **Client Direction Summary**
+tracks each configured client's valid measurements, deviations, component
+failures and selection rate over completed rounds. TensorBoard and
 `defense/round_NNN_direction.png` show the angle matrix on a fixed 0–180° scale.
+At experiment end, `defense/direction_*.png` and TensorBoard show six views
+of the completed rounds, including individual trajectories and group distributions.
+Shadow and enforce add **Dynamic Cutoff**, **Direction Evaluation**, and
+**Pooled Evaluation** for regular-client metrics. **Cutoff Sensitivity** and
+**Pooled Sensitivity** compare 285 parameter combinations when enabled.
+**Within MAD** provides the full trusted deviations for manual verification.
+Replay one or more multi-head workbooks without training by running
+`python analyze_direction_methods.py --input first.xlsx second.xlsx --output comparison.xlsx`
+with an unused destination. See [offline analysis](docs/combined-defense.md#offline-workbook-replay).
+See `defense/direction_analysis.json` for pooled results and
+`detection/dynamic_direction` in TensorBoard for the cutoff, rates and plots.
 All client sheets include role, simulated ground truth and assigned attack.
 Configuration lists the assignments and counts for the whole population.
 Atomic saves preserve earlier

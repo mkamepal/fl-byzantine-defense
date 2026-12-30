@@ -14,7 +14,7 @@ Install the dependencies in `pyproject.toml`, including `openpyxl`:
 python -m pip install -e .
 python run.py
 # Optional per-invocation overrides, without rewriting run_config.json:
-python run.py --clients 5 --trusted-head-count 3 --rounds 2
+python run.py --clients 6 --trusted-head-count 3 --rounds 2
 python run.py --config experiments/iid/direction_zero_malicious.json --clients 2 --rounds 2 --pca-components 1
 ```
 
@@ -22,8 +22,9 @@ python run.py --config experiments/iid/direction_zero_malicious.json --clients 2
 (default), all four checks execute and combined trust determines selection.
 `trust-enabled=false` retains the previous clustering-only selection and artifacts,
 without a four-component workbook. `clustering-enabled=false` retains baseline
-FedAvg and produces no invented component scores or defense workbook. The current
-`run_config.json` enables clustering; the standalone app defaults disable it.
+FedAvg and produces no invented component scores or defense workbook. For either of these paths use `legacy` detection and `single_head` measurement.
+The current `run_config.json` enables clustering and shadow detection.
+The standalone app defaults disable clustering.
 
 Options use the existing flat keys in the JSON `training` object or Flower run
 configuration. The launcher preserves TOML override files and validates settings
@@ -37,6 +38,14 @@ PCA dimension is silently changed. The shared head is `clustering-head-client`
 | `direction-threshold-degrees` | `90.0` | Strict upper angle threshold, in `[0,180]` |
 | `direction-epsilon` | `1e-12` | Legacy denominator epsilon and minimum exclusive update norm for multi-head measurements |
 | `direction-measurement-mode` | `single_head` | Set `multi_head_median` to add comparisons with every trusted update |
+| `direction-detection-mode` | `legacy` | Use `shadow` for paired reporting or `enforce` for dynamic selection |
+| `direction-cutoff-method` | `trusted_mad` | Primary dynamic scorer. The selected experiment uses `trusted_combined_mad` |
+| `direction-pairwise-mad-multiplier` | `4.2` | Multiplier for unique trusted pair variability |
+| `direction-within-mad-multiplier` | `4.2` | Multiplier for median within-head variability |
+| `direction-combined-mad-multiplier` | `4.2` | Independent experimental multiplier for the combined spread |
+| `direction-mad-multiplier` | `3.0` | Finite positive baseline multiplier |
+| `direction-min-spread-degrees` | `0.5` | Baseline floor in [0, 180] degrees, zero for raw MAD alone |
+| `direction-save-cutoff-analysis` | `true` | Save the sensitivity grid, pooled comparisons and heatmaps. Core decisions and evaluations are always recorded in dynamic modes |
 | `direction-reference` | `round_start_global_model` | Use round-start global updates. Set `unweighted_all_client_mean` for legacy residuals |
 | `magnitude-threshold` | `0.25` | Relative interval tolerance in `[0,1]` |
 | `magnitude-boundary-rtol` | `1e-5` | Nonnegative `isclose` relative tolerance |
@@ -87,9 +96,9 @@ float32 standard updates, row L2 normalization, fresh unwhitened PCA, and contri
 HDBSCAN. Its binary head-relative score is unchanged; membership strength is
 `probabilities_`, not benign probability and not the component score.
 
-## Legacy direction score in both modes
+## Legacy direction score
 
-Use `v_i = delta_i` with the default reference and `v_i = r_i` in legacy mode.
+Use `v_i = delta_i` with the default reference and `v_i = r_i` with mean centering.
 Compare each vector to the trusted head with the same reference.
 
 ```text
@@ -113,7 +122,7 @@ the angle toward 90 degrees.
 Set `training.direction-measurement-mode` to `multi_head_median` for a
 combined-defense run with at least two trusted heads, `fraction-train=1.0`
 and `direction-reference=round_start_global_model`. Each round requires every
-configured head. The current IID example uses 15 clients, five heads, zero
+configured head. The current IID configuration uses 15 clients, five heads, three
 malicious clients and three rounds. Run it with
 `python run.py --config run_config.json --clients 15 --trusted-head-count 5 --rounds 3`.
 Use `single_head` for a single trusted client, legacy mean centering, or runs
@@ -131,12 +140,154 @@ M_i     = median of all defined a_ij for client i
 
 The median of an even number of values averages the middle two. For example,
 angles of 30°, 32°, 35° and 38° give 33.5°. Self-comparisons are null in JSON
-and gray blanks in Excel. A real 0° between distinct updates counts. A norm
+and blank in Excel. A real 0° between distinct updates counts. A norm
 at or below epsilon invalidates the direction. A trusted failure aborts the
 round. An affected regular client retains its row, reason and zero comparisons,
 with undefined angles and statistics left blank. Nonfinite inputs and schema
-errors abort analysis. The multi-head median has no cutoff or vote. Selection
-and direction confusion matrices still use the legacy score.
+errors abort analysis. In legacy mode the multi-head median remains diagnostic.
+
+## Dynamic direction detection
+
+Omitting `direction-detection-mode` preserves legacy behavior. Both dynamic
+modes require combined defense, full training participation, at least three
+trusted heads and the multi-head round-start measurements above. They use the
+same scalar measurements for IID and Dirichlet experiments.
+
+| Mode | Active direction and trust | Comparison |
+|---|---|---|
+| legacy | Single-head score | Multi-head measurements optional |
+| shadow | Single-head score | Also calculate dynamic direction, trust and selection |
+| enforce | Dynamic score | Also calculate legacy direction, trust and selection |
+
+For each round let H be the configured heads and M_i the median angle above.
+All angular values are in degrees.
+
+```text
+m       = median(M_h for h in H)
+a_h     = abs(M_h - m)
+between = median(a_h for h in H)
+v_hj    = abs(a_hj - M_h) for j != h, both trusted
+u_h     = median(v_hj for j in H excluding h)
+within  = median(u_h for h in H)
+P       = [a_hj for each unordered pair of heads h < j]
+pairwise = median(abs(angle - median(P)) for angle in P)
+combined = hypot(between, within)
+margin   = method_multiplier * S
+raw      = m + margin
+cutoff   = min(180, raw)
+score_i  = int(M_i <= cutoff)
+```
+
+Here a_hj is the measured pair angle. The common center m always uses the
+individual leave-one-out medians, including for the pairwise method.
+
+| Method | Spread S | Selected experiment multiplier |
+|---|---|---:|
+| `trusted_mad` | max(between, baseline minimum spread) | 3.0 |
+| `trusted_pairwise_mad` | pairwise | 4.2 |
+| `trusted_within_mad` | within | 4.2 |
+| `trusted_combined_mad` | sqrt(between² + within²) | 4.2 |
+
+The combined spread is an experimental measure of variability. All MADs are
+raw. Only the baseline uses the configured 0.5° floor. The other three independent
+multipliers start at 4.2 to compare spreads under the same candidate calibration.
+All multipliers must be finite and positive. A zero combined spread gives
+a warning, cutoff m and undefined normalized deviation. If one component
+vanishes, the combined spread equals the remaining component.
+
+For example, with m = 84.350778552, between = 0.146032008 and within = 0.201320537,
+the combined spread is approximately 0.24870727°. At multiplier 4.2, the
+angular margin is 1.044571° and the cutoff is 85.395349°. The baseline uses
+the floor and has a margin of 1.5° on these same measurements.
+Equality passes and lower angles always pass. A 180° cutoff triggers a warning
+because all valid angles pass. Each head is scored against the same cutoff.
+Its own failure never removes it from the reference set.
+
+The server calls the same weighted trust function for each eligible set using
+the same clustering, magnitude and validation scores. An invalid regular
+direction has no dynamic score or trust, and its dynamic selection is false.
+Shadow preserves legacy eligibility. Enforce excludes the invalid reply.
+An empty alternative in shadow produces a warning. Flower aggregates the actual
+selection once. A shadow comparison describes only the current replies.
+Different global weights can change future training under enforcement.
+
+### Dynamic workbook and JSON fields
+
+* **Configuration** records the effective mode, cutoff method, raw scaling,
+  multiplier, floor, baseline, one-sided operator, legacy threshold, analysis
+  switch and which scorer feeds aggregation. The active dynamic method supplies
+  the alternative in shadow and controls aggregation only in enforce.
+* **Within MAD** gives one row per head per round. Read across the angle and
+  absolute deviation columns with blank self cells to verify each u_h.
+  The final column repeats the group median of u_h.
+* **Dynamic Cutoff** records trusted and valid counts, M_h and a_h by ID,
+  each u_h, m, pairwise median, all four MADs, squared components and their sum,
+  multipliers, margins, cutoffs and trusted direction failures by method.
+  The previous method has dedicated floor and activation columns.
+  Zero Spread Indicator describes the combined spread. Minimum
+  Spread Activated means the floor strictly exceeds MAD. Spread Source
+  identifies the larger term, with MAD winning ties. Cutoff Clipped means
+  raw exceeds 180. Previous Round Cutoff and the current minus previous
+  change are blank on the first round. For maximum benign median B and
+  minimum fake median F, the gap is F − B, benign safety margin is cutoff − B
+  and fake detection margin is F − cutoff. Missing groups leave dependent
+  cells blank. Separate counts report legacy and dynamic trusted failures
+  and invalid dynamic exclusions.
+* **Direction** repeats the round parameters and adds each head's absolute
+  deviation. Signed and absolute deviations are M_i − m and its magnitude.
+  Normalized Deviation divides the signed value by S and is blank for S = 0.
+  Cutoff Excess is M_i − cutoff and Distance to Cutoff is its negative.
+  Legacy and dynamic decisions translate scores 1 and 0 to Pass and Suspicious.
+  Dynamic Eligible requires a valid direction. Dynamic Direction Correct flags
+  TP or TN and stays blank for Invalid and Trusted - Diagnostic Only.
+  The combined-specific columns always use the combined spread and cutoff.
+  Individual within MAD and between-client absolute deviation are head-only.
+  Each named method has a separate direction score and classification.
+* **Scores** compares legacy and all four MAD methods by direction score, trust and
+  selection. Active scores and Actual Selected identify the operating path.
+  Direction Decision Changed and Final Selection Changed compare the two paths.
+  The former is undefined for an invalid direction. The latter includes
+  changes due to ineligibility. Combined classifications use rejection as
+  the positive prediction and keep invalid exclusions separate.
+* **Direction Evaluation** reports legacy and all four MAD methods for
+  direction alone and combined trust, plus actual combined trust. This gives
+  11 rows per round. The named classifications on Scores refer to combined trust.
+  **Pooled Evaluation** adds counts across completed rounds before computing
+  rates. Each regular client-round contributes once per method. The attack
+  assignment is joined after selection. TP and FN are flagged and passed fake
+  clients, FP and TN are flagged and passed benign regular clients. Invalid
+  outcomes count against coverage. Trusted heads are diagnostic only.
+* **Cutoff Sensitivity** retains the baseline's 72 points (multipliers 1 to 5
+  in steps of 0.5 and floors 0, 0.1, 0.25, 0.5, 0.75, 1, 1.5 and 2 degrees).
+  Each other method uses 71 multipliers generated from integers 10 to 80
+  divided by 10. All 285 rows per round include direction and combined results.
+  **Pooled Sensitivity** groups by method, multiplier and applicable floor,
+  calculates rates from pooled counts and shows minimum and maximum cutoff,
+  mean margin and frequency of zero effective spread. The analysis never sets
+  production parameters. Disabling it skips the grids and sensitivity plots.
+  Both dynamic modes still compute the four fixed alternatives.
+
+```text
+valid = TP + TN + FP + FN                  invalid = regular - valid
+coverage = valid / regular                 accuracy = (TP + TN) / valid
+precision = TP / (TP + FP)                 recall = TP / (TP + FN)
+F1 = 2 TP / (2 TP + FP + FN)              FPR = FP / (FP + TN)
+specificity = TN / (TN + FP)               FNR = FN / (FN + TP)
+balanced accuracy = (recall + specificity) / 2
+```
+
+Zero denominators give JSON nulls and blank cells. Balanced accuracy requires
+both terms. Round JSON carries `dynamic_direction` at round and client level,
+`cutoff_analysis`, `direction_evaluation` and optional `cutoff_sensitivity`.
+The round's `dynamic_direction.methods` holds points keyed by cutoff method.
+Each client's `direction_methods` holds its four scored outcomes. The configured
+method retains the Phase 3 `dynamic_direction` and `dynamic_combined` evaluation
+keys. Excel projects saved decisions. When the strategy returns, pooled results go to
+`defense/direction_analysis.json`. TensorBoard's `detection/dynamic_direction/`
+includes valid rates, cutoff statistics and plots. The corresponding
+`defense/direction_dynamic_*.png` files show cutoff trends, group medians,
+regular extremes, spread, individual clients, paired direction and combined
+confusion matrices and available sensitivity heatmaps.
 
 ### Workbook column guide for multi-head mode
 
@@ -149,35 +300,89 @@ and direction confusion matrices still use the legacy score.
 | Direction · Model-to-Global Angle | Direct angle between submitted trainable weights and round-start trainable weights, including for heads. |
 | Direction · Angle to client_N, Cosine Similarity to client_N | One column of each kind per trusted reference. They contain `a_ij` and `cos_ij`. |
 | Direction · Valid Comparison Count, Minimum, Maximum, Mean, Median, Standard Deviation, Angular Range | Count, extremes, arithmetic average, middle value, population spread (ddof 0) and maximum minus minimum over defined comparisons only. |
+| Direction · Nearest and Farthest Trusted Client ID | Smallest and largest valid angle, with ties resolved by lowest numeric ID. |
+| Direction · Trusted Group Median, Signed and Absolute Deviation | The reference is the median of the heads' individual medians. Subtract it from the client's median for the signed difference and take the magnitude for the absolute difference. |
 | Direction · Zero or Near-Zero Update, Direction Valid, Invalid Reason | Whether the norm is at most epsilon, whether the measurement is defined and why it is absent. |
-| Direction · Legacy Head Client ID, Legacy Cosine Similarity to Head, Legacy Scoring Angle, Legacy Direction Threshold, Legacy Direction Score | Primary reference, stabilized cosine, angle, strict threshold and binary score used for combined trust. The primary head's legacy scoring angle remains zero. |
+| Direction · Legacy Head Client ID, Legacy Cosine Similarity to Head, Legacy Scoring Angle, Legacy Direction Threshold, Legacy Direction Score | Primary reference, stabilized cosine, angle, strict threshold and binary score for the legacy calculation. The primary head's legacy scoring angle remains zero. |
 | Direction · Head Direction Vector L2 Norm, Client Zero Direction Vector, Head Zero Direction Vector | Legacy reference length and exact-zero flags for the client and primary head. |
-| Direction · Multi-Head Decision Status | Always `Not evaluated` in Phase 2, including for invalid measurements. |
+| Direction · Multi-Head Decision Status | `Not evaluated` in legacy mode. Otherwise Pass, Suspicious or Invalid. |
 | Trusted Pairs · Round, Trusted Client A and B, Client A and B Update Norms | Each unordered pair once per round, lower numeric ID first, with both update lengths. |
 | Trusted Pairs · Dot Product, Cosine Similarity, Angle, Valid Comparison, Invalid Reason | Raw trainable update dot product, normalized similarity, angle and comparison status. All pairs must be valid in a completed round. |
 | Direction Summary · Round, Total Participating Clients, Trusted, Benign Regular and Fake counts, Valid and Invalid Direction counts | Counts of actual participants by category and measurement status, including clients rejected by trust. |
-| Direction Summary · Minimum, Maximum, Mean, Median and Std of Median Angles per group | Each valid client contributes one `M_i`. The server computes the group extremes, average, median and population standard deviation after selection. |
-| Direction Summary · Mean and Median Fake Minus Mean and Median Benign | Fake group statistic minus the corresponding benign regular statistic in degrees. Missing groups have blank statistics and differences. |
+| Direction Summary · Valid count, Minimum, Maximum, Mean, Median, Std and Angular Range per group | Each valid client contributes one `M_i`. The server computes the group extremes, average, median, population standard deviation and range after selection. |
+| Direction Summary · Differences and ratios | Signed median differences, absolute distances to the trusted median, fake minus benign mean, group spread ratios, extremes relative to the trusted median and separation gap. |
+| Client Direction Summary | One row per configured client across completed rounds. A successful reply counts as participation. Only valid medians contribute to angle statistics and deviations. Ties count as neither above nor below. |
+
+The server joins the simulation manifest after selection and evaluation. Write
+`T`, `B` and `F` for the valid client medians in the trusted, benign regular and
+fake groups. The two spread ratios divide the population standard deviations
+of `B` and `F` by that of `T`. A zero denominator leaves the ratio blank and
+sets its validity flag to false. Missing groups have zero counts, blank
+statistics and blank dependent comparisons, including ratio flags.
+
+The separation gap is `min(F) - max(B)`. A positive value indicates complete
+observed separation under a higher-angle-is-suspicious rule. A negative value
+can reflect overlapping ranges or reversed ordering and cannot establish
+overlap by itself. No group comparison changes a score.
+
+The client summary is rebuilt from the merged completed-round records on
+every save. Component failures count actual binary zeros, including the legacy
+direction score. The selection percentage is selected rounds divided by
+participating rounds and is blank without participation. Invalid directions
+still count toward participation and the actual selection totals.
 
 Configuration covers the full population. Trusted, benign regular and fake
 counts sum to the population. Their percentages use that denominator except
 for Fake Percentage Among Regular Clients. Total Benign Including Trusted sums
 the first two groups. All regular clients are attack eligible. ID lists and
-per-client mappings identify group and attack type. For H heads and R regular
+per-client mappings identify group and attack type. Configuration retains its
+two-column Setting/Value layout with duplicate legacy keys hidden. For H heads and R regular
 clients, full participation with valid updates gives H−1 comparisons per head,
 H per regular client, H(H−1)/2 trusted pairs and H(H−1)/2 + RH unique comparisons.
 
 Completed-round JSON contains `clients[client_id].multi_head_direction`,
 `trusted_pairs` and `direction_summary`. TensorBoard uses
 `detection/multi_head_direction/<client_id>/` for the median, mean, minimum,
-maximum, population standard deviation and valid count. Group medians use
-`groups/{trusted,benign,fake}/median_angle` under the same prefix. Undefined
+maximum, population standard deviation, range, deviations and valid count. Group
+medians and spreads use `groups/{trusted,benign,fake}/{median_angle,std_angle}`. Undefined
 statistics are skipped. The `heatmap` image and `defense/round_NNN_direction.png`
 use a fixed 0–180° scale, masking undefined comparisons.
 
+When Flower returns, the server writes six figures under `defense/direction_*.png`
+and logs each under the same TensorBoard prefix at the last completed step.
+`group_medians` and `group_std` use one observation per valid client per round.
+`client_medians` and `signed_deviations` show individual trajectories.
+`boxplots` pools valid client-round medians by group and `extremes` compares
+the benign maximum with the fake minimum. Blue identifies trusted clients,
+green benign regular clients and red fake clients. Undefined values leave gaps.
+Groups without observations are omitted.
+
+### Offline workbook replay
+
+Use Python with NumPy, openpyxl and filelock. The script reads the Direction,
+Trusted Pairs, Scores and Configuration sheets, checks coverage and consistency,
+and refuses existing output paths. No Flower runtime, model, training data or
+GPU is required.
+
+```bash
+python analyze_direction_methods.py --input clean.xlsx attacked.xlsx --combined-multiplier 4.2 --output comparison.xlsx
+```
+
+Pooled Evaluation compares experiments by index. Experiments maps each index
+to source path, original mode, population, partition, trust policy and replay
+settings. Each input keeps its own totals. Replay uses recorded multipliers
+and baseline floor when available, otherwise the documented defaults for new
+analysis parameters. The optional combined multiplier overrides that parameter
+for all inputs. Dynamic cutoff columns use combined MAD as the replay primary.
+Actual selection always comes from the recorded Scores sheet. Missing pair
+data, trusted heads or required component scores prevent a valid replay.
+A replay cannot reconstruct future updates after a different selection.
+
 ### Zero-malicious IID comparison
 
-Run `python run.py --config experiments/iid/direction_zero_malicious.json`
+For the current multi-head settings use
+`python run_malicious_sweep.py --malicious 0 --rounds 30`.
+The older single-head command is `python run.py --config experiments/iid/direction_zero_malicious.json`
 for 15 clients and 30 rounds with zero malicious clients. For the legacy
 comparison, copy the configuration and set `training.direction-reference` to
 `unweighted_all_client_mean`. Keep the remaining settings identical and use each
@@ -239,9 +444,8 @@ selected_i = trust_i >= trust_threshold
 The library default threshold is `0.50`. The selected `run_config.json` experiment
 uses `trust-threshold=0.51`, rejecting `0.50`; with four weights of `0.25`,
 three successful checks are then required. The cutoff is inclusive.
-Every component must
-provide valid aligned results for every analyzed client. Missing/invalid scores
-are errors; there are no default zeros or passes. An empty selected set aborts.
+Every eligible row requires four aligned binary scores. Ineligible dynamic rows
+are excluded before combining scores. An empty actual selection aborts.
 Actual selected **original full-model replies** go to Flower's existing
 `num-examples` weighted FedAvg. Residuals, normalized vectors, and PCA coordinates
 are analysis artifacts only. Clustering diagnostic pass counts describe the
@@ -286,8 +490,9 @@ configured malicious-client membership, including inactive model-replacement
 rounds and assignments with zero poisoned samples. With attacks disabled, all
 clients are benign; undefined precision/recall/F1 values are JSON `null`.
 
-Each successful client reply counts once per completed round, including rejected
-clients and the trusted head. Failed, missing, or unsampled replies are excluded;
+The four original component reports include rejected clients and trusted
+heads once per completed round. The direction report uses the active component
+and skips undefined scores. For regular-client metrics use Direction Evaluation. Failed, missing, or unsampled replies are excluded;
 counts are not sample-weighted. The same client appears repeatedly across rounds.
 These reports measure component decisions within the combined-defense run, not
 four separate training experiments or CIFAR-10 image-classification predictions.
@@ -341,7 +546,9 @@ global snapshots remain available under their usual paths.
 
 Each save validates alignment and merges existing workbook history by round and
 client ID, by round and ordered pair for Trusted Pairs, and by round for
-Direction Summary. Identical repeated saves cannot duplicate rows. Conflicting historical
+Direction Summary and Dynamic Cutoff. Evaluation adds method to the key and
+sensitivity adds multiplier and floor. Pooled sheets rebuild from counts.
+Identical repeated saves cannot duplicate rows. Conflicting historical
 rows or mismatched configuration fail clearly. A file lock prevents concurrent
 writers. A temporary file in the **same run directory** is fully written before
 atomic replacement of the destination. Failure reports the path and original
@@ -355,6 +562,22 @@ rows are preserved rather than replaced by just the newly supplied rounds.
 
 ## Verification and limitations
 
+Run the dynamic tests on CPU from the project root.
+
+```bash
+CUDA_VISIBLE_DEVICES=-1 python -m unittest discover -s tests -p 'test_dynamic_direction.py' -v
+CUDA_VISIBLE_DEVICES=-1 python -m unittest discover -s tests -p 'test_combined_mad.py' -v
+python run_malicious_sweep.py --rounds 30 --direction-detection-mode shadow --dry-run
+python run_malicious_sweep.py --rounds 30 --direction-detection-mode enforce --dry-run
+```
+
+The tests exercise scalar boundaries, attack-label isolation, workbook history,
+TensorBoard and weighted aggregation through Flower. The clean-run regression
+opens the original workbook read-only and skips if that run is absent.
+Sensitivity on a completed trajectory cannot establish performance for a
+different training trajectory. A clean run measures false positives and leaves
+recall undefined.
+
 `test_defense.py` checks references, vector alignment, thresholds, zero vectors,
 trust, and Keras inference isolation. `test_defense_excel.py` checks export fidelity,
 formatting, ordering, idempotency, history, and failure preservation.
@@ -365,7 +588,7 @@ computed results and original-model weighted aggregation, plus partial identitie
 and evaluation failure timing. This is not a real Ray training experiment and
 does not establish attack-detection effectiveness.
 
-The defense depends on a trusted and representative head. In legacy mode, all successful submissions influence the mean. Since the residuals
+The defense depends on a trusted and representative head. With mean centering, all successful submissions influence the mean. Since the residuals
 sum to zero, a nonzero head residual forces at least one non-head dot product
 with the head to be negative. The global-relative angle for a fixed client and
 head is independent of other submissions in the same round. Magnitudes are sensitive to local

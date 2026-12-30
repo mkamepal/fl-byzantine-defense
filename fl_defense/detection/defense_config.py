@@ -9,6 +9,15 @@ ALL_CLIENT_MEAN = "unweighted_all_client_mean"
 DIRECTION_REFERENCES = (ROUND_START_GLOBAL, ALL_CLIENT_MEAN)
 SINGLE_HEAD = "single_head"
 MULTI_HEAD = "multi_head_median"
+LEGACY = "legacy"
+SHADOW = "shadow"
+ENFORCE = "enforce"
+DETECTION_MODES = (LEGACY, SHADOW, ENFORCE)
+BASELINE = "trusted_mad"
+PAIRWISE = "trusted_pairwise_mad"
+WITHIN = "trusted_within_mad"
+COMBINED = "trusted_combined_mad"
+CUTOFF_METHODS = (BASELINE, PAIRWISE, WITHIN, COMBINED)
 
 
 def finite_range(name, value, lower, upper):
@@ -32,6 +41,14 @@ class DefenseConfig:
     trust_weight_magnitude: float = 0.25
     trust_weight_validation: float = 0.25
     direction_measurement_mode: str = SINGLE_HEAD
+    direction_detection_mode: str = LEGACY
+    direction_cutoff_method: str = BASELINE
+    direction_mad_multiplier: float = 3.0
+    direction_min_spread_degrees: float = 0.5
+    direction_save_cutoff_analysis: bool = True
+    direction_pairwise_mad_multiplier: float = 4.2
+    direction_within_mad_multiplier: float = 4.2
+    direction_combined_mad_multiplier: float = 4.2
 
     def __post_init__(self):
         finite_range("direction_threshold_degrees", self.direction_threshold_degrees, 0, 180)
@@ -47,11 +64,34 @@ class DefenseConfig:
                              f"expected one of {DIRECTION_REFERENCES}")
         if self.direction_measurement_mode not in (SINGLE_HEAD, MULTI_HEAD):
             raise ValueError("direction-measurement-mode must be single_head or multi_head_median")
+        if self.direction_detection_mode not in DETECTION_MODES:
+            raise ValueError("direction-detection-mode must be legacy, shadow or enforce")
+        if self.direction_cutoff_method not in CUTOFF_METHODS:
+            raise ValueError(f"direction-cutoff-method must be one of {CUTOFF_METHODS}")
+        for method, value in self.multipliers.items():
+            name = method.replace("trusted_", "direction-").replace("_", "-") + "-multiplier"
+            finite_range(name, value, 0, math.inf)
+            if value == 0:
+                raise ValueError(f"{name} must be positive")
+        finite_range("direction-min-spread-degrees", self.direction_min_spread_degrees, 0, 180)
+        if type(self.direction_save_cutoff_analysis) is not bool:
+            raise ValueError("direction-save-cutoff-analysis must be Boolean")
+        if self.dynamic_enabled and self.direction_measurement_mode != MULTI_HEAD:
+            raise ValueError("shadow and enforce require direction-measurement-mode=multi_head_median")
         if self.direction_measurement_mode == MULTI_HEAD and self.direction_reference != ROUND_START_GLOBAL:
             raise ValueError("multi_head_median requires direction-reference=round_start_global_model")
         if self.magnitude_reference != "round_start_global_model":
             raise ValueError("Magnitude requires the round_start_global_model reference")
         validate_trust_weights(self.weights)
+
+    @property
+    def multipliers(self):
+        return {BASELINE: self.direction_mad_multiplier, PAIRWISE: self.direction_pairwise_mad_multiplier,
+                WITHIN: self.direction_within_mad_multiplier, COMBINED: self.direction_combined_mad_multiplier}
+
+    @property
+    def dynamic_enabled(self):
+        return self.direction_detection_mode != LEGACY
 
     @property
     def weights(self):

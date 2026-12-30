@@ -23,6 +23,8 @@ def validate_experiment_config(config):
     if type(config.get("trust-enabled", True)) is not bool:
         raise ValueError("trust-enabled must be a boolean")
     defense_config = DefenseConfig.from_config(config)
+    if defense_config.dynamic_enabled and len(trusted) < 3:
+        raise ValueError("Dynamic direction detection requires at least three trusted clients")
     if defense_config.direction_measurement_mode == MULTI_HEAD:
         if len(trusted) < 2:
             raise ValueError("multi_head_median requires at least two trusted heads (trusted-head-count >= 2)")
